@@ -1,0 +1,19 @@
+training BPE on 100,000,000 chars, vocab_size=16384
+341,408 distinct chunks
+merge   1000/16127: 'ash'            count 7,447
+merge   2000/16127: ' America'       count 3,288
+merge   3000/16127: ' decision'      count 1,944
+merge   4000/16127: ' released'      count 1,329
+merge   5000/16127: ' Women'         count 973
+merge   6000/16127: ' writer'        count 759
+merge   7000/16127: ' AP'            count 607
+merge   8000/16127: ' performing'    count 496
+merge   9000/16127: ' pap'           count 417
+merge  10000/16127: ' phones'        count 355
+merge  11000/16127: ' Kit'           count 307
+merge  12000/16127: ' passive'       count 270
+merge  13000/16127: ' afterwards'    count 239
+merge  14000/16127: ' Heidegger'     count 213
+merge  15000/16127: ' congress'      count 192
+merge  16000/16127: ' paradox'       count 173
+saved 16,127 merges + ['<|endoftext|>'] -> bpe_fwe.json

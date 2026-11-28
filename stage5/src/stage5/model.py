@@ -1,6 +1,24 @@
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+from torch.autograd import Function
+
+
+class Checkpoint(Function):
+    @staticmethod
+    def forward(ctx, fn, *inputs):
+        ctx.fn = fn
+        ctx.save_for_backward(*inputs)
+        with torch.no_grad():
+            return fn(*inputs)
+
+    @staticmethod
+    def backward(ctx, *grad_outputs):
+        inputs = ctx.saved_tensors
+        with torch.enable_grad():
+            outputs = ctx.fn(*inputs)
+        grads = torch.autograd.grad(outputs, inputs, grad_outputs)
+        return (None, *grads)
 
 
 class Attention(nn.Module):
@@ -27,14 +45,20 @@ class Attention(nn.Module):
             nn.init.zeros_(proj.bias)
         nn.init.zeros_(self.W_o.weight)
         nn.init.zeros_(self.W_o.bias)
+        # QK-norm: RMS-normalize each head's q and k before q·k. Without it the
+        # attention logits can grow without bound during training until softmax
+        # saturates and the loss blows up (what killed the first 270M run at
+        # ~16k steps). The learnable gains let the model still pick a sharpness.
+        self.q_norm = nn.RMSNorm(self.head_dim)
+        self.k_norm = nn.RMSNorm(self.head_dim)
 
     def forward(self, x: Tensor) -> Tensor:
         B, T, D = x.shape
         H = self.num_heads
         dh = self.head_dim
 
-        q = self.W_q(x).view(B, T, H, dh).transpose(1, 2)
-        k = self.W_k(x).view(B, T, H, dh).transpose(1, 2)
+        q = self.q_norm(self.W_q(x).view(B, T, H, dh)).transpose(1, 2)
+        k = self.k_norm(self.W_k(x).view(B, T, H, dh)).transpose(1, 2)
         v = self.W_v(x).view(B, T, H, dh).transpose(1, 2)
 
         # Fused FlashAttention kernel - same algorithm as _AttentionFunction

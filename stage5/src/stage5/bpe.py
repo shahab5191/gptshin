@@ -48,23 +48,44 @@ def _merge(ids: list[int], pair: Pair, new_id: int) -> list[int]:
     return out
 
 
+EOT = "<|endoftext|>"  # document separator; never produced by encode()
+
+# encode() caches each chunk's ids; on real (cased, punctuated) text the number
+# of distinct chunks keeps growing, so the cache is reset past this many entries.
+CACHE_LIMIT = 2_000_000
+
+
 class BPE:
-    def __init__(self, merges: list[Pair] | None = None):
+    def __init__(self, merges: list[Pair] | None = None, special: list[str] | None = None):
         self.merges: list[Pair] = list(merges or [])
         self.ranks: dict[Pair, int] = {p: i for i, p in enumerate(self.merges)}
         self.vocab: list[bytes] = [bytes([i]) for i in range(256)]
         for a, b in self.merges:
             self.vocab.append(self.vocab[a] + self.vocab[b])
+        # special tokens sit after the merges: ids 256 + len(merges) ...
+        self.special: list[str] = list(special or [])
+        self.special_ids: dict[str, int] = {}
+        for s in self.special:
+            self.special_ids[s] = len(self.vocab)
+            self.vocab.append(s.encode("utf-8"))
         self._cache: dict[str, list[int]] = {}
 
     @property
     def vocab_size(self) -> int:
         return len(self.vocab)
 
+    @property
+    def eot_id(self) -> int | None:
+        """Id of the end-of-text token, or None for a tokenizer without one."""
+        return self.special_ids.get(EOT)
+
     # ---------------------------------------------------------------- training
 
     @classmethod
-    def train(cls, text: str, vocab_size: int, verbose: bool = True) -> "BPE":
+    def train(
+        cls, text: str, vocab_size: int, verbose: bool = True, special: list[str] | None = None
+    ) -> "BPE":
+        """`vocab_size` counts everything: 256 bytes + merges + special tokens."""
         # 1. Pairs never cross chunk boundaries, so we only need each distinct
         #    chunk and how often it occurs - not the whole text.
         chunk_counts = Counter(PATTERN.findall(text))
@@ -88,7 +109,7 @@ class BPE:
         heapq.heapify(heap)
 
         merges: list[Pair] = []
-        n_merges = vocab_size - 256
+        n_merges = vocab_size - 256 - len(special or [])
         while len(merges) < n_merges and heap:
             neg_c, pair = heapq.heappop(heap)
             count = pair_counts.get(pair, 0)
@@ -124,7 +145,7 @@ class BPE:
                 )
                 print(f"merge {len(merges):>6}/{n_merges}: {tok!r:<16} count {count:,}")
 
-        return cls(merges)
+        return cls(merges, special)
 
     @staticmethod
     def _bytes_of(merges: list[Pair], tid: int) -> bytes:
@@ -147,6 +168,8 @@ class BPE:
             if rank is None:
                 break  # no adjacent pair is a known merge - done
             ids = _merge(ids, best, 256 + rank)
+        if len(self._cache) >= CACHE_LIMIT:
+            self._cache.clear()
         self._cache[chunk] = ids
         return ids
 
@@ -163,12 +186,18 @@ class BPE:
 
     def save(self, path: str = MERGES_FILE) -> None:
         with open(path, "w") as f:
-            json.dump(self.merges, f)
+            if self.special:
+                json.dump({"merges": self.merges, "special": self.special}, f)
+            else:
+                json.dump(self.merges, f)  # old format: a bare list of merges
 
     @classmethod
     def load(cls, path: str = MERGES_FILE) -> "BPE":
         with open(path) as f:
-            return cls([tuple(p) for p in json.load(f)])
+            data = json.load(f)
+        if isinstance(data, dict):
+            return cls([tuple(p) for p in data["merges"]], data.get("special"))
+        return cls([tuple(p) for p in data])
 
 
 def main() -> None:

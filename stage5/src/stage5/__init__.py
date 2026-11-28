@@ -4,53 +4,90 @@ import torch
 
 from stage5.bpe import BPE
 from stage5.model import Model
-from stage5.train import evaluate, load_tokens, train, val_windows
+from stage5.train import evaluate, load_checkpoint, load_tokens, train, val_windows
 
-BLOCK_SIZE = 8192
+BLOCK_SIZE = 2048
 GEN_LEN = 300
-TRAIN_FILE = "data/owt_bpe_train.bin"
-VAL_FILE = "data/owt_bpe_val.bin"
-TEXT8_VAL_FILE = "data/text8_bpe_val.bin"  # same text as the old text8 runs' val
-MODEL_FILE = "model_bpe.pt"  # new name, so the text8 model.pt is not overwritten
-EMBED_DIM = 768
-STEPS = 20_000  # ~1 pass over ~2B tokens at 131k tokens/step
-LEARNING_RATE = 6e-5
-SAVE_EVERY = 1_000
+# FineWeb-Edu, real text (case + punctuation), see prepare_fineweb.py.
+# The old OWT run used data/owt_bpe_*.bin with bpe_merges.json (text8-normalized).
+TRAIN_FILE = "data/fwe_bpe_train.bin"
+VAL_FILE = "data/fwe_bpe_val.bin"
+TOKENIZER_FILE = "bpe_fwe.json"
+# "_qk": the QK-norm model. model_fwe_270m.pt is the first run, which diverged at
+# ~16.7k steps and has no QK-norm - its weights do not fit this model.
+MODEL_FILE = "model_fwe_270m_qk.pt"  # resumes from here once it exists
+# used only when MODEL_FILE does not exist yet: start from these weights instead of
+# random ones (pos_embed is cut down to BLOCK_SIZE rows if it was longer).
+# None = random init. The OWT checkpoints use a different vocab, so they cannot be used.
+INIT_FROM: str | None = None
+EMBED_DIM = 1024  # 20L x 1024 = ~271M params, ~Chinchilla-optimal for 5.2B tokens
+STEPS = 40_000  # 40k x 131k tokens = ~5.2B tokens, about half of the ~10B available
+LEARNING_RATE = 3e-4  # lower peak LR for the bigger model (GPT-3: ~3e-4 at 350M)
+WARMUP_STEPS = 1_000
+MIN_LR_RATIO = 0.1
+ADAM_BETAS = (0.9, 0.95)  # beta2 0.95: shorter memory for v, fewer loss spikes
+WEIGHT_DECAY = 0.1  # standard for GPT training (was 0.01); applies to matrices only
+Z_LOSS_COEF = 1e-4  # penalty on logsumexp(logits)^2, keeps output logits from drifting
+SAVE_EVERY = 1_000  # latest checkpoint (overwritten) + best-val copy check
+MILESTONE_EVERY = 5_000  # extra copy that is never overwritten (~3.3 GB each)
 LOG_EVERY = 250
-HIDDEN_W = 3072  # 4x EMBED_DIM, the transformer ratio
-N_LAYERS = 12  # repeated [Attention -> MLP] layers
-NUM_HEADS = 12  # attention heads; must divide EMBED_DIM
+HIDDEN_W = 4096  # 4x EMBED_DIM, the transformer ratio
+N_LAYERS = 20  # repeated [Attention -> MLP] layers
+NUM_HEADS = 16  # attention heads; must divide EMBED_DIM (head dim 64)
 BLOCKS_PER_LAYER = 0  # residual blocks inside each layer's MLP
-BATCH_SIZE = 16  # effective batch per optimizer step (16 x 8192 = 131k tokens)
-ACCUM_STEPS = 16  # micro-batch = 16 // 16 = 1 window
+BATCH_SIZE = 64  # effective batch per optimizer step (64 x 2048 = 131k tokens)
+ACCUM_STEPS = 32  # micro-batch = 64 // 32 = 2 windows = 4096 tokens (270M + QK-norm: 4 windows OOM)
+EVAL_WINDOWS = 800  # val windows per eval: 800 x 2048 = 1.6M tokens
 
 
-def load_compatible(model: Model, path: str) -> bool:
+def load_compatible(model: Model, path: str) -> tuple[dict | None, int]:
+    """Load weights if they fit; return (optimizer state or None, step to resume at).
+
+    A checkpoint trained with a longer context still fits: its first `block_size`
+    position rows are kept. The optimizer state is dropped in that case - its
+    tensors have the old pos_embed shape.
+    """
     if not os.path.exists(path):
-        return False
-    state = torch.load(path, map_location="cpu", weights_only=True)
+        return None, 0
+    state, opt_state, step = load_checkpoint(path)
     current = model.state_dict()
+    pos_key = "pos_embed.weight"
+    if (
+        pos_key in state
+        and pos_key in current
+        and state[pos_key].shape[0] > current[pos_key].shape[0]
+        and state[pos_key].shape[1:] == current[pos_key].shape[1:]
+    ):
+        old_rows = state[pos_key].shape[0]
+        state[pos_key] = state[pos_key][: current[pos_key].shape[0]].clone()
+        opt_state, step = None, 0
+        print(f"pos_embed cut from {old_rows} to {current[pos_key].shape[0]} positions")
     if set(current) != set(state) or any(
         current[k].shape != state[k].shape for k in current
     ):
         print("checkpoint architecture changed - starting fresh")
-        return False
+        return None, 0
     model.load_state_dict(state)
-    print(f"loaded model from {path}")
-    return True
+    if opt_state is None:
+        print(f"loaded weights-only model from {path} - schedule restarts at step 0")
+    else:
+        print(f"loaded full checkpoint from {path} at step {step}")
+    return opt_state, step
 
 
 def main() -> None:
-    bpe = BPE.load()
+    bpe = BPE.load(TOKENIZER_FILE)
     vocab_size = bpe.vocab_size
     print(f"{vocab_size=}")
-    # characters each token decodes to - turns loss into bits per character
+    # bytes each token decodes to - turns loss into bits per byte (= per char for
+    # ASCII). Special tokens count as 1: "<|endoftext|>" is not 13 chars of text.
     char_len = torch.tensor([len(b) for b in bpe.vocab])
+    for sid in bpe.special_ids.values():
+        char_len[sid] = 1
 
     data = load_tokens(TRAIN_FILE)
     xv, yv = val_windows(load_tokens(VAL_FILE), BLOCK_SIZE)
-    xt, yt = val_windows(load_tokens(TEXT8_VAL_FILE), BLOCK_SIZE)
-    print(f"train {len(data):,} tokens, val {xv.numel():,}, text8 val {xt.numel():,}")
+    print(f"train {len(data):,} tokens, val {xv.numel():,}")
 
     model = Model(
         BLOCK_SIZE,
@@ -62,7 +99,14 @@ def main() -> None:
         NUM_HEADS,
     )
 
-    load_compatible(model, MODEL_FILE)
+    if os.path.exists(MODEL_FILE):
+        opt_state, start_step = load_compatible(model, MODEL_FILE)
+    elif INIT_FROM:
+        print(f"{MODEL_FILE} not found - initialising from {INIT_FROM}")
+        opt_state, start_step = load_compatible(model, INIT_FROM)
+    else:
+        print(f"{MODEL_FILE} not found - starting from random weights")
+        opt_state, start_step = None, 0
 
     train(
         model,
@@ -75,18 +119,22 @@ def main() -> None:
         save_path=MODEL_FILE,
         save_every=SAVE_EVERY,
         log_every=LOG_EVERY,
+        eval_batches=EVAL_WINDOWS,
         batch_size=BATCH_SIZE,
         accum_steps=ACCUM_STEPS,
+        warmup_steps=WARMUP_STEPS,
+        min_lr_ratio=MIN_LR_RATIO,
+        betas=ADAM_BETAS,
+        weight_decay=WEIGHT_DECAY,
+        z_loss_coef=Z_LOSS_COEF,
+        milestone_every=MILESTONE_EVERY,
+        optimizer_state=opt_state,
+        start_step=start_step,
     )
-    torch.save(model.state_dict(), MODEL_FILE)
-    print(f"saved model to {MODEL_FILE}")
     device = model.device
 
-    for name, x, y in (("owt val", xv, yv), ("text8 val", xt, yt)):
-        loss, ppl, bpc = evaluate(
-            model, x, y, char_len, batch_size=BATCH_SIZE // ACCUM_STEPS
-        )
-        print(f"final {name:<9} loss {loss:.4f} (ppl {ppl:.1f})  bpc {bpc:.3f}")
+    loss, ppl, bpc = evaluate(model, xv, yv, char_len, batch_size=BATCH_SIZE // ACCUM_STEPS)
+    print(f"final val loss {loss:.4f} (ppl {ppl:.1f})  bpc {bpc:.3f}")
 
     val = load_tokens(VAL_FILE)
     start = torch.randint(0, len(val) - BLOCK_SIZE, (1,)).item()
