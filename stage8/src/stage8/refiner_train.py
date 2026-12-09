@@ -63,8 +63,12 @@ def lr_for_step(step: int, lr: float, warmup: int, total: int, min_ratio: float)
 
 
 def gaussian_nll(mu, logvar, target):
-    """Gaussian NLL summed over pixels: 0.5 * (logvar + (target-mu)^2 * exp(-logvar))."""
-    logvar = logvar.clamp(min=-15.0, max=15.0)
+    """Gaussian NLL summed over pixels: 0.5 * (logvar + (target-mu)^2 * exp(-logvar)).
+
+    `logvar` is floored so the model cannot collapse sigma -> 0 (overconfidence),
+    which would make temperature sampling degenerate and drive the NLL to -inf.
+    """
+    logvar = logvar.clamp(min=-4.0, max=4.0)  # sigma in [exp(-2), exp(2)] = [0.135, 7.4]
     return 0.5 * (logvar + (target - mu) ** 2 * torch.exp(-logvar)).sum()
 
 
