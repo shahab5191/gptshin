@@ -24,3 +24,7 @@ The target/ and .venv/ lines (unanchored) will also cover stage1/target/ and sta
 
 # Stage 5 datasets
 stage5/data/
+
+# Downloaded datasets (all stages)
+data/
+
