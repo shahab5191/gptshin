@@ -18,6 +18,14 @@ EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
 
 
 def list_images(root: str) -> list[str]:
+    """Recursively list image files in a directory.
+
+    args:
+    - root: directory to search
+
+    return:
+    - sorted list of image paths
+    """
     out = []
     for ext in EXTS:
         out += glob(os.path.join(root, "**", f"*{ext}"), recursive=True)
@@ -25,8 +33,16 @@ def list_images(root: str) -> list[str]:
 
 
 def download_small(root: str = "data/small", n: int = 40, size: int = 512) -> list[str]:
-    """Fetch a small set of real photos (fast, ~seconds) for quick pipeline
-    validation. Uses Lorem Picsum's CDN with deterministic seeds. Idempotent."""
+    """Fetch a small set of real photos for quick validation.
+
+    args:
+    - root: directory to save into
+    - n: number of images
+    - size: square image size
+
+    return:
+    - sorted list of image paths
+    """
     os.makedirs(root, exist_ok=True)
     for i in range(n):
         p = os.path.join(root, f"img_{i:03d}.jpg")
@@ -46,8 +62,14 @@ def download_small(root: str = "data/small", n: int = 40, size: int = 512) -> li
 
 
 def download_pets(root: str = "data/pets") -> list[str]:
-    """Download a real high-res image dataset (Oxford-IIIT Pets, ~800 MB) via
-    torchvision and return the image paths. Any folder of images works instead."""
+    """Download Oxford-IIIT Pets via torchvision.
+
+    args:
+    - root: directory to save into
+
+    return:
+    - sorted list of image paths
+    """
     from torchvision import datasets
 
     datasets.OxfordIIITPet(root=root, split="trainval", download=True, target_types=())
@@ -55,7 +77,16 @@ def download_pets(root: str = "data/pets") -> list[str]:
 
 
 def _download(url: str, dest: str, chunk: int = 1 << 20) -> str:
-    """Download with a progress line; skips if `dest` already exists."""
+    """Download a URL with a progress line, skipping if dest exists.
+
+    args:
+    - url: source URL
+    - dest: destination path
+    - chunk: read size in bytes
+
+    return:
+    - destination path
+    """
     if os.path.exists(dest):
         return dest
     os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
@@ -78,8 +109,14 @@ def _download(url: str, dest: str, chunk: int = 1 << 20) -> str:
 
 
 def download_div2k(root: str = "data/div2k") -> list[str]:
-    """Download DIV2K train HR (800 images at 2K, ~3.5 GB) -- the canonical
-    super-resolution dataset -- and return the image paths."""
+    """Download and extract DIV2K train HR.
+
+    args:
+    - root: directory to save into
+
+    return:
+    - sorted list of image paths
+    """
     import zipfile
 
     url = "https://data.vision.ee.ethz.ch/cvl/DIV2K/DIV2K_train_HR.zip"
@@ -94,8 +131,14 @@ def download_div2k(root: str = "data/div2k") -> list[str]:
 
 
 def download_coco(root: str = "data/coco") -> list[str]:
-    """Download COCO 2017 train images (118k images, ~19 GB) -- large, diverse
-    real photos -- and return the image paths."""
+    """Download and extract COCO 2017 train images.
+
+    args:
+    - root: directory to save into
+
+    return:
+    - sorted list of image paths
+    """
     import zipfile
 
     url = "http://images.cocodataset.org/zips/train2017.zip"
@@ -110,8 +153,15 @@ def download_coco(root: str = "data/coco") -> list[str]:
 
 
 def crop_square(img: Image.Image, augment: bool = False) -> Image.Image:
-    """Square crop; center by default, random offset if `augment` (source-level
-    diversity for non-square images like DIV2K's 2048x1080)."""
+    """Square-crop an image (center, or random offset if augment).
+
+    args:
+    - img: input PIL image
+    - augment: use a random offset instead of center
+
+    return:
+    - square-cropped image
+    """
     w, h = img.size
     s = min(w, h)
     left = np.random.randint(0, w - s + 1) if (augment and w > s) else (w - s) // 2
@@ -120,7 +170,14 @@ def crop_square(img: Image.Image, augment: bool = False) -> Image.Image:
 
 
 def to_tensor(img: Image.Image) -> torch.Tensor:
-    """PIL -> (3, H, W) float tensor in [-1, 1]."""
+    """Convert a PIL image to a (3, H, W) float tensor in [-1, 1].
+
+    args:
+    - img: input PIL image
+
+    return:
+    - float tensor (3, H, W)
+    """
     a = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
     a = a * 2.0 - 1.0
     return torch.from_numpy(a).permute(2, 0, 1)
@@ -130,14 +187,34 @@ class RefinerDataset(Dataset):
     """Yields sharp targets; coarse/intermediate levels are derived on the fly."""
 
     def __init__(self, image_paths, target_size: int = 256, augment: bool = False):
+        """Store the dataset configuration.
+
+        args:
+        - image_paths: list of image file paths
+        - target_size: square resize target
+        - augment: random-crop instead of center-crop
+        """
         self.paths = list(image_paths)
         self.target_size = target_size
         self.augment = augment
 
     def __len__(self):
+        """Return the number of images.
+
+        return:
+        - dataset size
+        """
         return len(self.paths)
 
     def __getitem__(self, idx: int) -> torch.Tensor:
+        """Load, crop, resize, and normalize one image.
+
+        args:
+        - idx: image index
+
+        return:
+        - sharp target tensor (3, target_size, target_size) in [-1, 1]
+        """
         img = Image.open(self.paths[idx])
         img = crop_square(img, self.augment).resize((self.target_size, self.target_size), Image.BICUBIC)
         return to_tensor(img)  # (3, target_size, target_size) in [-1, 1]

@@ -1,21 +1,27 @@
-"""Train the multi-step patch-transformer refiner with per-pixel uncertainty.
+"""Train an image-to-image diffusion refiner (no text prompt).
 
-The model refines the image over `REFINE_STEPS` passes: at each step (conditioned
-on the step index) it predicts `(mu, logvar)`, the mean is fed back as the next
-input, and the Gaussian NLL is summed over the steps (unrolled). At inference the
-mean is used across steps and the final variance enables temperature sampling.
+The DiT denoiser is conditioned on the coarse (downscaled) image via channel
+concatenation, so it learns p(sharp | coarse) and can invent detail the coarse
+input never had. Training is standard DDPM noise prediction:
+
+    t ~ U(0, T);  x_t = sqrt(abar_t) * target + sqrt(1-abar_t) * eps
+    loss = MSE(DiT(x_t, t, coarse), eps)
+
+The loss is an aggregation over all noise levels: every batch samples a random
+t, so over training the model is taught to denoise every level -- no unrolling,
+one shared network, one MSE.
 """
 
 import math
 import os
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import optim
 from torch.utils.data import DataLoader
 
-from stage8.lpips import PerceptualLoss
-from stage8.refiner import RefinerTransformer
+from stage8.refiner import DiT, Diffusion
 from stage8.refiner_data import (
     RefinerDataset,
     download_coco,
@@ -26,26 +32,35 @@ from stage8.refiner_data import (
 )
 
 # --- data ---------------------------------------------------------------------
-DATASET = "coco"            # "coco" | "div2k" | "pets" | "small" | "folder"
+DATASET = "coco"  # "coco" | "div2k" | "pets" | "small" | "folder"
 IMAGE_DIR = "data/coco"
-TARGET_SIZE = 512           # refiner output resolution
+TARGET_SIZE = 512  # refiner output resolution
 VAL_IDX = 0
 
 # --- model --------------------------------------------------------------------
-TOKEN_PATCH = 32            # token patch size (512/32 = 16x16 = 256 tokens)
-EMBED_DIM = 384
+# The bottleneck rule: the transformer's embedding width MUST be >= the number
+# of output values per token (patch^2 * 3), or the model can't predict per-pixel
+# noise (loss gets capped at 1 - embed/(patch^2*3)). patch 16 -> 3*16*16 = 768
+# output values per token, so embed_dim = 768 exactly matches it (no bottleneck).
+TOKEN_PATCH = 16  # token patch size (512/16 = 32x32 = 1024 tokens)
+EMBED_DIM = 768
 N_HEADS = 12
 N_LAYERS = 12
 MLP_RATIO = 4.0
-REFINE_STEPS = 4            # K: number of iterative refinement steps
-DOWNSCALE = 4               # coarsest level = target // 4 (= 128)
+DOWNSCALE = 4  # coarse condition = target // 4 (=128), upscaled back
+
+# --- diffusion -----------------------------------------------------------------
+TIMESTEPS = 1000
+BETA_START = 1e-4
+BETA_END = 0.02
+COND_DROPOUT = 0.0  # fraction of steps to blank the coarse condition (enables CFG later)
 
 # --- training -----------------------------------------------------------------
 MODEL_FILE = "model_refiner.pt"
 STEPS = 50_000
-BATCH_SIZE = 4              # smaller: bigger model + unrolling K steps + 512px
-LR = 1e-4
-WEIGHT_DECAY = 0.01
+BATCH_SIZE = 4
+LR = 3e-4  # was 1e-4: too low -> the zero-init DiT stalled near "predict zero"
+WEIGHT_DECAY = 0.0  # was 0.01: was pulling the zero-init head back toward zero
 WARMUP_STEPS = 500
 MIN_LR_RATIO = 0.1
 LOG_EVERY = 200
@@ -53,58 +68,61 @@ SAVE_EVERY = 5_000
 OUT_DIR = "samples"
 
 # --- sampling -----------------------------------------------------------------
-TEMPERATURE = 1.0           # 0 = mean, 1 = a specific draw, >1 = more variation
+STRENGTH = 1.0        # 1.0 = pure noise (full generation), <1.0 = SDEdit
+SAMPLING_STEPS = 100  # DDIM reverse steps at inference
+ETA = 0.0             # 0 = deterministic DDIM, 1 = DDPM (adds noise each step)
 
-# --- loss ---------------------------------------------------------------------
-PERC_WEIGHT = 1.0           # weight of the LPIPS (patch-embedding) loss; 0 = off
 
+def lr_for_step(
+    step: int, lr: float, warmup: int, total: int, min_ratio: float
+) -> float:
+    """Compute the learning rate (linear warmup then cosine decay).
 
-def lr_for_step(step: int, lr: float, warmup: int, total: int, min_ratio: float) -> float:
+    args:
+    - step: current training step
+    - lr: peak learning rate
+    - warmup: number of warmup steps
+    - total: total training steps
+    - min_ratio: final lr as a fraction of lr
+
+    return:
+    - learning rate for this step
+    """
     if step < warmup:
         return lr * (step + 1) / max(1, warmup)
     progress = (step - warmup) / max(1, total - warmup)
     progress = min(progress, 1.0)
-    return lr * (min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * progress)))
+    return lr * (
+        min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * progress))
+    )
 
 
-def gaussian_nll(mu, logvar, target):
-    """Gaussian NLL (mean over pixels): 0.5 * (logvar + (target-mu)^2 * exp(-logvar)).
+def make_coarse(target: torch.Tensor, downscale: int) -> torch.Tensor:
+    """Downscale then upscale the target to form the blurry coarse condition.
 
-    `logvar` is floored so the model cannot collapse sigma -> 0 (overconfidence).
-    Mean (not sum) keeps it on a comparable scale with the LPIPS embedding loss.
+    args:
+    - target: sharp image (B, C, H, W)
+    - downscale: integer factor (target // downscale is the low resolution)
+
+    return:
+    - coarse image (B, C, H, W), same shape as target, blurry
     """
-    logvar = logvar.clamp(min=-4.0, max=4.0)  # sigma in [exp(-2), exp(2)] = [0.135, 7.4]
-    return 0.5 * (logvar + (target - mu) ** 2 * torch.exp(-logvar)).mean()
-
-
-def sample(mu, logvar, temperature=TEMPERATURE):
-    sigma = torch.exp(0.5 * logvar)
-    if temperature == 0.0:
-        return mu
-    return mu + temperature * sigma * torch.randn_like(mu)
-
-
-def level_sizes(target: int, low: int, steps: int) -> list[int]:
-    """steps+1 sharpness levels, geometric in size from `low` to `target`."""
-    sizes = [max(low, round(low * (target / low) ** (t / steps))) for t in range(steps + 1)]
-    sizes[-1] = target
-    return sizes
-
-
-def make_levels(target: torch.Tensor, sizes: list[int]) -> list[torch.Tensor]:
-    """Downscale+upscale the target at each size -> levels (coarse .. sharp)."""
     H = target.shape[-1]
-    levels = []
-    for s in sizes:
-        if s >= H:
-            levels.append(target)
-        else:
-            down = F.interpolate(target, size=s, mode="bilinear", align_corners=False)
-            levels.append(F.interpolate(down, size=(H, H), mode="bilinear", align_corners=False))
-    return levels
+    low = max(1, H // downscale)
+    down = F.interpolate(target, size=low, mode="bilinear", align_corners=False)
+    return F.interpolate(down, size=(H, H), mode="bilinear", align_corners=False)
 
 
 def load_paths(dataset: str, image_dir: str) -> list[str]:
+    """Resolve image paths for a dataset (downloading if needed).
+
+    args:
+    - dataset: dataset name
+    - image_dir: directory to use
+
+    return:
+    - sorted list of image paths
+    """
     if dataset == "small":
         return download_small(image_dir)
     if dataset == "pets":
@@ -117,21 +135,42 @@ def load_paths(dataset: str, image_dir: str) -> list[str]:
     return list_images(image_dir)  # "folder"
 
 
-def _to_img(t):
+def _to_img(t: torch.Tensor) -> np.ndarray:
+    """Convert a [-1, 1] tensor to a [0, 1] HWC numpy array.
+
+    args:
+    - t: image tensor (C, H, W) in [-1, 1]
+
+    return:
+    - numpy array (H, W, C) in [0, 1]
+    """
     return ((t + 1) / 2).clamp(0, 1).permute(1, 2, 0).cpu().numpy()
 
 
-def save_sample(path, coarse, mean, sampled, target):
+def save_sample(
+    path: str,
+    coarse: torch.Tensor,
+    generated: torch.Tensor,
+    target: torch.Tensor,
+) -> None:
+    """Save a 3-panel comparison image.
+
+    args:
+    - path: output file path
+    - coarse: coarse input image
+    - generated: diffusion-generated image
+    - target: ground-truth image
+    """
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, axs = plt.subplots(1, 4, figsize=(12, 3.2))
+    fig, axs = plt.subplots(1, 3, figsize=(9.6, 3.4))
     for ax, img, title in zip(
         axs,
-        [_to_img(coarse), _to_img(mean), _to_img(sampled), _to_img(target)],
-        ["coarse input", f"mean ({REFINE_STEPS} steps)", f"sampled (T={TEMPERATURE})", "target"],
+        [_to_img(coarse), _to_img(generated), _to_img(target)],
+        ["coarse input", f"generated (strength={STRENGTH})", "target"],
     ):
         ax.imshow(img)
         ax.set_title(title)
@@ -142,6 +181,7 @@ def save_sample(path, coarse, mean, sampled, target):
 
 
 def main() -> None:
+    """Train the image-to-image diffusion refiner and save a sample image."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"device: {device}")
 
@@ -149,20 +189,29 @@ def main() -> None:
     print(f"{len(paths)} images")
 
     ds = RefinerDataset(paths, TARGET_SIZE, augment=True)
-    loader = DataLoader(ds, batch_size=BATCH_SIZE, shuffle=True, num_workers=4,
-                        pin_memory=device == "cuda", drop_last=True)
+    loader = DataLoader(
+        ds,
+        batch_size=BATCH_SIZE,
+        shuffle=True,
+        num_workers=4,
+        pin_memory=device == "cuda",
+        drop_last=True,
+    )
 
-    sizes = level_sizes(TARGET_SIZE, TARGET_SIZE // DOWNSCALE, REFINE_STEPS)
-    print(f"refinement levels: {sizes}")
-
-    model = RefinerTransformer(
-        img_size=TARGET_SIZE, patch_size=TOKEN_PATCH, embed_dim=EMBED_DIM,
-        n_heads=N_HEADS, n_layers=N_LAYERS, mlp_ratio=MLP_RATIO, n_steps=REFINE_STEPS,
+    diffusion = Diffusion(TIMESTEPS, BETA_START, BETA_END)
+    model = DiT(
+        img_size=TARGET_SIZE,
+        patch_size=TOKEN_PATCH,
+        in_ch=3,
+        cond_ch=3,
+        embed_dim=EMBED_DIM,
+        n_heads=N_HEADS,
+        n_layers=N_LAYERS,
+        mlp_ratio=MLP_RATIO,
     ).to(device)
-    print(f"refiner params: {sum(p.numel() for p in model.parameters()):,}")
+    print(f"DiT denoiser params: {sum(p.numel() for p in model.parameters()):,}")
 
     opt = optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
-    perc = PerceptualLoss(device=device) if PERC_WEIGHT > 0 else None
 
     start_step = 0
     if os.path.exists(MODEL_FILE):
@@ -179,6 +228,8 @@ def main() -> None:
     model.train()
     data_iter = iter(loader)
     running = 0.0
+    bucket_sum = [0.0, 0.0, 0.0]  # per-timestep loss: low / mid / high noise
+    bucket_cnt = [0, 0, 0]
     for i in range(start_step, STEPS):
         for g in opt.param_groups:
             g["lr"] = lr_for_step(i, LR, WARMUP_STEPS, STEPS, MIN_LR_RATIO)
@@ -191,19 +242,32 @@ def main() -> None:
         target = target.to(device, non_blocking=True)
         B = target.shape[0]
 
-        # unrolled multi-step refinement: feed the mean back, sum the NLL
-        levels = make_levels(target, sizes)
-        x = levels[0]
-        total_loss = 0.0
-        for step in range(REFINE_STEPS):
-            t = torch.full((B,), step, device=device, dtype=torch.long)
-            mu, logvar = model(x, t)
-            total_loss = total_loss + gaussian_nll(mu, logvar, levels[step + 1])
-            x = mu
-        loss = total_loss / REFINE_STEPS
-        if perc is not None:
-            # patch-embedding (perceptual) loss on the final mean vs target
-            loss = loss + PERC_WEIGHT * perc((mu + 1) / 2, (target + 1) / 2)
+        # coarse condition: downscale then upscale the target (blurry guide)
+        coarse = make_coarse(target, DOWNSCALE)
+
+        # conditioning dropout: blank the coarse for a random fraction, so the
+        # model also learns unconditional denoising (enables CFG at inference)
+        if COND_DROPOUT > 0:
+            mask = torch.rand(B, 1, 1, 1, device=device) < COND_DROPOUT
+            coarse = torch.where(mask, torch.zeros_like(coarse), coarse)
+
+        # sample a random noise level and corrupt the target
+        t = torch.randint(0, TIMESTEPS, (B,), device=device)
+        eps = torch.randn_like(target)
+        x_t = diffusion.q_sample(target, t, eps)
+
+        # predict the noise, condition on the coarse image
+        eps_pred = model(x_t, t, coarse)
+        loss = F.mse_loss(eps_pred, eps)
+
+        # per-timestep loss breakdown for diagnostics: low / mid / high noise
+        loss_per = F.mse_loss(eps_pred, eps, reduction="none").mean(dim=(1, 2, 3))
+        bucket = (t >= 500).long() + (t >= 100).long()  # 0=low, 1=mid, 2=high
+        for b in range(3):
+            sel = bucket == b
+            if sel.any():
+                bucket_sum[b] += loss_per[sel].sum().item()
+                bucket_cnt[b] += sel.sum().item()
 
         opt.zero_grad()
         loss.backward()
@@ -213,28 +277,46 @@ def main() -> None:
 
         if (i + 1) % LOG_EVERY == 0:
             lr = opt.param_groups[0]["lr"]
-            print(f"step {i + 1:>7}/{STEPS}: loss {running / LOG_EVERY:.1f}  lr {lr:.2e}", flush=True)
+            parts = []
+            for b, name in enumerate(["low", "mid", "high"]):
+                if bucket_cnt[b] > 0:
+                    parts.append(f"{name} {bucket_sum[b] / bucket_cnt[b]:.3f}")
+            print(
+                f"step {i + 1:>7}/{STEPS}: loss {running / LOG_EVERY:.4f}"
+                f"  ({', '.join(parts)})  lr {lr:.2e}",
+                flush=True,
+            )
             running = 0.0
+            bucket_sum = [0.0, 0.0, 0.0]
+            bucket_cnt = [0, 0, 0]
         if (i + 1) % SAVE_EVERY == 0:
-            torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(), "step": i + 1}, MODEL_FILE)
+            torch.save(
+                {"model": model.state_dict(), "optimizer": opt.state_dict(), "step": i + 1},
+                MODEL_FILE,
+            )
             print(f"saved {MODEL_FILE} (step {i + 1})")
 
-    torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(), "step": STEPS}, MODEL_FILE)
+    torch.save(
+        {"model": model.state_dict(), "optimizer": opt.state_dict(), "step": STEPS},
+        MODEL_FILE,
+    )
     print(f"saved final {MODEL_FILE}")
 
-    # demo: multi-step refine, then temperature sample
+    # demo: denoise from noise, guided by the coarse image
     target = ds[VAL_IDX].to(device)
-    levels = make_levels(target.unsqueeze(0), sizes)
-    coarse = levels[0]
+    coarse = make_coarse(target.unsqueeze(0), DOWNSCALE)
+    model.eval()
     with torch.no_grad():
-        x = coarse
-        for step in range(REFINE_STEPS):
-            t = torch.full((1,), step, device=device, dtype=torch.long)
-            mu, logvar = model(x, t)
-            x = mu
-        draw = sample(mu, logvar, TEMPERATURE)
+        generated = diffusion.sample(
+            model, coarse, strength=STRENGTH, sampling_steps=SAMPLING_STEPS, eta=ETA, seed=0
+        )
     os.makedirs(OUT_DIR, exist_ok=True)
-    save_sample(os.path.join(OUT_DIR, "refiner_sample.png"), coarse[0].cpu(), mu[0].cpu(), draw[0].cpu(), target.cpu())
+    save_sample(
+        os.path.join(OUT_DIR, "refiner_sample.png"),
+        coarse[0].cpu(),
+        generated[0].cpu(),
+        target.cpu(),
+    )
     print(f"saved sample -> {OUT_DIR}/refiner_sample.png")
 
 
