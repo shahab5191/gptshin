@@ -14,9 +14,11 @@ import torch.nn.functional as F
 from torch import optim
 from torch.utils.data import DataLoader
 
+from stage8.lpips import PerceptualLoss
 from stage8.refiner import RefinerTransformer
 from stage8.refiner_data import (
     RefinerDataset,
+    download_coco,
     download_div2k,
     download_pets,
     download_small,
@@ -24,24 +26,24 @@ from stage8.refiner_data import (
 )
 
 # --- data ---------------------------------------------------------------------
-DATASET = "div2k"           # "div2k" | "pets" | "small" | "folder"
-IMAGE_DIR = "data/div2k"
-TARGET_SIZE = 256           # refiner output resolution
+DATASET = "coco"            # "coco" | "div2k" | "pets" | "small" | "folder"
+IMAGE_DIR = "data/coco"
+TARGET_SIZE = 512           # refiner output resolution
 VAL_IDX = 0
 
 # --- model --------------------------------------------------------------------
-TOKEN_PATCH = 16            # token patch size (256/16 = 16x16 = 256 tokens)
-EMBED_DIM = 256
-N_HEADS = 8
-N_LAYERS = 8
+TOKEN_PATCH = 32            # token patch size (512/32 = 16x16 = 256 tokens)
+EMBED_DIM = 384
+N_HEADS = 12
+N_LAYERS = 12
 MLP_RATIO = 4.0
 REFINE_STEPS = 4            # K: number of iterative refinement steps
-DOWNSCALE = 4               # coarsest level = target // 4 (= 64)
+DOWNSCALE = 4               # coarsest level = target // 4 (= 128)
 
 # --- training -----------------------------------------------------------------
 MODEL_FILE = "model_refiner.pt"
 STEPS = 50_000
-BATCH_SIZE = 8              # smaller: unrolling K steps multiplies memory
+BATCH_SIZE = 4              # smaller: bigger model + unrolling K steps + 512px
 LR = 1e-4
 WEIGHT_DECAY = 0.01
 WARMUP_STEPS = 500
@@ -53,6 +55,9 @@ OUT_DIR = "samples"
 # --- sampling -----------------------------------------------------------------
 TEMPERATURE = 1.0           # 0 = mean, 1 = a specific draw, >1 = more variation
 
+# --- loss ---------------------------------------------------------------------
+PERC_WEIGHT = 1.0           # weight of the LPIPS (patch-embedding) loss; 0 = off
+
 
 def lr_for_step(step: int, lr: float, warmup: int, total: int, min_ratio: float) -> float:
     if step < warmup:
@@ -63,13 +68,13 @@ def lr_for_step(step: int, lr: float, warmup: int, total: int, min_ratio: float)
 
 
 def gaussian_nll(mu, logvar, target):
-    """Gaussian NLL summed over pixels: 0.5 * (logvar + (target-mu)^2 * exp(-logvar)).
+    """Gaussian NLL (mean over pixels): 0.5 * (logvar + (target-mu)^2 * exp(-logvar)).
 
-    `logvar` is floored so the model cannot collapse sigma -> 0 (overconfidence),
-    which would make temperature sampling degenerate and drive the NLL to -inf.
+    `logvar` is floored so the model cannot collapse sigma -> 0 (overconfidence).
+    Mean (not sum) keeps it on a comparable scale with the LPIPS embedding loss.
     """
     logvar = logvar.clamp(min=-4.0, max=4.0)  # sigma in [exp(-2), exp(2)] = [0.135, 7.4]
-    return 0.5 * (logvar + (target - mu) ** 2 * torch.exp(-logvar)).sum()
+    return 0.5 * (logvar + (target - mu) ** 2 * torch.exp(-logvar)).mean()
 
 
 def sample(mu, logvar, temperature=TEMPERATURE):
@@ -107,6 +112,8 @@ def load_paths(dataset: str, image_dir: str) -> list[str]:
         return paths if paths else download_pets(image_dir)
     if dataset == "div2k":
         return download_div2k(image_dir)
+    if dataset == "coco":
+        return download_coco(image_dir)
     return list_images(image_dir)  # "folder"
 
 
@@ -155,6 +162,7 @@ def main() -> None:
     print(f"refiner params: {sum(p.numel() for p in model.parameters()):,}")
 
     opt = optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+    perc = PerceptualLoss(device=device) if PERC_WEIGHT > 0 else None
 
     start_step = 0
     if os.path.exists(MODEL_FILE):
@@ -193,6 +201,9 @@ def main() -> None:
             total_loss = total_loss + gaussian_nll(mu, logvar, levels[step + 1])
             x = mu
         loss = total_loss / REFINE_STEPS
+        if perc is not None:
+            # patch-embedding (perceptual) loss on the final mean vs target
+            loss = loss + PERC_WEIGHT * perc((mu + 1) / 2, (target + 1) / 2)
 
         opt.zero_grad()
         loss.backward()

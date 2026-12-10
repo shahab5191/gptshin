@@ -67,23 +67,36 @@ class RefinerTransformer(nn.Module):
         # (B, C, H, W) -> (B, N, C*p*p)
         B, C, H, W = x.shape
         p, g = self.patch_size, H // self.patch_size
-        x = x.reshape(B, C, g, p, g, p).permute(0, 2, 4, 1, 3, 5).reshape(B, g * g, C * p * p)
+        x = (
+            x.reshape(B, C, g, p, g, p)
+            .permute(0, 2, 4, 1, 3, 5)
+            .reshape(B, g * g, C * p * p)
+        )
         return x
 
     def _unpatchify(self, x: Tensor) -> Tensor:
         # (B, N, C*p*p) -> (B, C, H, W)
         B, N, _ = x.shape
         C, p, g = self.out_ch, self.patch_size, self.grid
-        x = x.reshape(B, g, g, C, p, p).permute(0, 3, 1, 4, 2, 5).reshape(B, C, self.img_size, self.img_size)
+        x = (
+            x.reshape(B, g, g, C, p, p)
+            .permute(0, 3, 1, 4, 2, 5)
+            .reshape(B, C, self.img_size, self.img_size)
+        )
         return x
 
     def forward(self, x: Tensor, t: Tensor) -> tuple[Tensor, Tensor]:
-        # x: (B, C, H, W), t: (B,) step index -> (mu, logvar), each (B, C, H, W)
+        # x: (B, C, H, W), t: (B,) step index ->
+        # (mu, logvar), each (B, C, H, W)
         tok = self.patch_proj(self._patchify(x))
-        tok = tok + self.pos_embed.weight[: self.n_patches] + self.step_embed(t)[:, None, :]
+        tok = (
+            tok
+            + self.pos_embed.weight[: self.n_patches]
+            + self.step_embed(t)[:, None, :]
+        )
         out = self.encoder(tok)
-        h = self.head(self.norm_out(out))                # (B, N, 2 * C*p*p)
+        h = self.head(self.norm_out(out))  # (B, N, 2 * C*p*p)
         half = self.patch_size * self.patch_size * self.out_ch
-        mu_detail = self._unpatchify(h[..., :half])      # (B, C, H, W)
-        logvar = self._unpatchify(h[..., half:])         # (B, C, H, W)
+        mu_detail = self._unpatchify(h[..., :half])  # (B, C, H, W)
+        logvar = self._unpatchify(h[..., half:])  # (B, C, H, W)
         return x + mu_detail, logvar

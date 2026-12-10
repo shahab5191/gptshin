@@ -93,6 +93,22 @@ def download_div2k(root: str = "data/div2k") -> list[str]:
     return sorted(glob(os.path.join(extract_dir, "*.png")))
 
 
+def download_coco(root: str = "data/coco") -> list[str]:
+    """Download COCO 2017 train images (118k images, ~19 GB) -- large, diverse
+    real photos -- and return the image paths."""
+    import zipfile
+
+    url = "http://images.cocodataset.org/zips/train2017.zip"
+    zip_path = os.path.join(root, "train2017.zip")
+    _download(url, zip_path)
+    extract_dir = os.path.join(root, "train2017")
+    if not os.path.isdir(extract_dir):
+        print("extracting ...")
+        with zipfile.ZipFile(zip_path) as z:
+            z.extractall(root)
+    return sorted(glob(os.path.join(extract_dir, "*.jpg")))
+
+
 def crop_square(img: Image.Image, augment: bool = False) -> Image.Image:
     """Square crop; center by default, random offset if `augment` (source-level
     diversity for non-square images like DIV2K's 2048x1080)."""
