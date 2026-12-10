@@ -8,8 +8,8 @@ regression/VAE refiners lack ("what is lost is lost").
 Two pieces, cleanly separated:
 
 1. `DiT` -- the network. A patch transformer that takes the 6-channel
-   [noisy x_t (3) | coarse (3)] input plus a timestep, and predicts the clean
-   image x0 directly (x0-prediction, which learns to denoise from pure noise).
+   [noisy x_t (3) | coarse (3)] input plus a timestep, and predicts v (a blend
+   of noise and clean image that denoises well at every noise level).
 2. `Diffusion` -- the recipe. The noise schedule (beta/alpha), `q_sample`
    (forward noising), and `sample` (reverse denoising) with a `strength` dial
    (1.0 = pure noise / full generation, <1.0 = SDEdit from half-noised coarse).
@@ -17,7 +17,8 @@ Two pieces, cleanly separated:
 Training (see refiner_train.py):
 
     t ~ U(0, T);  x_t = sqrt(abar_t) * target + sqrt(1-abar_t) * eps
-    loss = MSE(DiT(x_t, t, coarse), target)
+    v = sqrt(abar_t) * eps - sqrt(1-abar_t) * target
+    loss = MSE(DiT(x_t, t, coarse), v)
 """
 
 import math
@@ -59,12 +60,12 @@ class TimestepEmbedding(nn.Module):
 
 
 class DiT(nn.Module):
-    """Diffusion transformer denoiser: predicts the clean image x0 from (noisy x_t, t, coarse).
+    """Diffusion transformer denoiser: predicts v from (noisy x_t, t, coarse).
 
     The coarse condition is concatenated along channels with the noisy image, so
-    the model sees 6 channels total. It predicts the clean image directly
-    (x0-prediction), which gives a full-strength training gradient at every noise
-    level and lets the model learn to denoise from pure noise using the coarse guide.
+    the model sees 6 channels total. It predicts v = sqrt(abar_t)*eps -
+    sqrt(1-abar_t)*x0, a blend that behaves like x0-prediction at high noise and
+    epsilon-prediction at low noise, giving balanced training gradients.
     """
 
     def __init__(
@@ -133,7 +134,7 @@ class DiT(nn.Module):
         )
 
     def forward(self, x_t: Tensor, t: Tensor, coarse: Tensor) -> Tensor:
-        """Predict the clean image x0, conditioned on the coarse image.
+        """Predict v = sqrt(abar_t)*eps - sqrt(1-abar_t)*x0, conditioned on coarse.
 
         args:
         - x_t: noisy image (B, in_ch, H, W)
@@ -141,7 +142,7 @@ class DiT(nn.Module):
         - coarse: coarse guide (B, cond_ch, H, W)
 
         return:
-        - predicted clean image x0 (B, in_ch, H, W)
+        - predicted v (B, in_ch, H, W)
         """
         x = torch.cat([x_t, coarse], dim=1)  # (B, in_ch+cond_ch, H, W)
         tok = self.patch_proj(self._patchify(x))
@@ -237,18 +238,19 @@ class Diffusion:
         times = torch.linspace(t_start - 1, 0, n + 1, device=device).long()
         times = torch.unique(times, sorted=True).flip(0)  # strictly descending
 
-        # 3) reverse loop (x0-prediction DDIM): predict the clean image, denoise
+        # 3) reverse loop (v-prediction DDIM): predict v, recover x0 and noise
         for i in range(len(times) - 1):
             t = times[i].item()
             s = times[i + 1].item()
             t_t = torch.full((B,), t, device=device, dtype=torch.long)
-            x0_pred = model(x, t_t, coarse)  # predicted clean image (B, C, H, W)
+            v_pred = model(x, t_t, coarse)  # v = sqrt(abar_t)*eps - sqrt(1-abar_t)*x0
 
             abar_t = alpha_bar[t]
             abar_s = alpha_bar[s]
+            # recover the clean image and the noise from v
+            x0_pred = torch.sqrt(abar_t) * x - torch.sqrt(1.0 - abar_t) * v_pred
+            eps = torch.sqrt(abar_t) * v_pred + torch.sqrt(1.0 - abar_t) * x
             x0_pred = x0_pred.clamp(-1.0, 1.0)
-            # recover the noise implied by the clean-image prediction
-            eps = (x - torch.sqrt(abar_t) * x0_pred) / torch.sqrt(1.0 - abar_t).clamp_min(1e-8)
 
             # DDIM noise scale (0 when eta=0, DDPM noise when eta=1)
             sigma = (

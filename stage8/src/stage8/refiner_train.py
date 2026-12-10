@@ -2,15 +2,17 @@
 
 The DiT denoiser is conditioned on the coarse (downscaled) image via channel
 concatenation, so it learns p(sharp | coarse) and can invent detail the coarse
-input never had. Training uses clean-image (x0) prediction:
+input never had. Training uses v-prediction:
 
     t ~ U(0, T);  x_t = sqrt(abar_t) * target + sqrt(1-abar_t) * eps
-    loss = MSE(DiT(x_t, t, coarse), target)
+    v = sqrt(abar_t) * eps - sqrt(1-abar_t) * target
+    loss = MSE(DiT(x_t, t, coarse), v)
 
-x0-prediction (rather than epsilon-prediction) gives a full-strength gradient at
-every noise level, so the model learns to denoise from pure noise using the
-coarse guide. The loss is an aggregation over all noise levels: every batch
-samples a random t -- no unrolling, one shared network, one MSE.
+v is a blend that behaves like x0-prediction at high noise (full gradient to
+reconstruct from noise) and epsilon-prediction at low noise (sharp detail),
+giving balanced training at every noise level. The loss aggregates over all
+noise levels: every batch samples a random t -- no unrolling, one shared
+network, one MSE.
 """
 
 import math
@@ -259,15 +261,18 @@ def main() -> None:
         eps = torch.randn_like(target)
         x_t = diffusion.q_sample(target, t, eps)
 
-        # x0-prediction: predict the clean image directly (conditioned on coarse).
-        # epsilon-prediction under-weights high-noise steps (loss ~ alpha_bar_t),
-        # so the model never learned to denoise from pure noise. Predicting x0
-        # gives a full-strength gradient at every noise level.
-        x0_pred = model(x_t, t, coarse)
-        loss = F.mse_loss(x0_pred, target)
+        # v-prediction: v = sqrt(abar_t)*eps - sqrt(1-abar_t)*x0, a blend that
+        # behaves like x0-prediction at high noise (full gradient to reconstruct
+        # from noise) and epsilon-prediction at low noise (sharp detail), giving
+        # a balanced gradient at every noise level.
+        sqrt_abar = diffusion.sqrt_alpha_bar.to(device)[t].reshape(-1, 1, 1, 1)
+        sqrt_1m = diffusion.sqrt_one_minus_alpha_bar.to(device)[t].reshape(-1, 1, 1, 1)
+        v_target = sqrt_abar * eps - sqrt_1m * target
+        v_pred = model(x_t, t, coarse)
+        loss = F.mse_loss(v_pred, v_target)
 
         # per-timestep loss breakdown for diagnostics: low / mid / high noise
-        loss_per = F.mse_loss(x0_pred, target, reduction="none").mean(dim=(1, 2, 3))
+        loss_per = F.mse_loss(v_pred, v_target, reduction="none").mean(dim=(1, 2, 3))
         bucket = (t >= 500).long() + (t >= 100).long()  # 0=low, 1=mid, 2=high
         for b in range(3):
             sel = bucket == b
