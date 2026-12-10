@@ -2,14 +2,15 @@
 
 The DiT denoiser is conditioned on the coarse (downscaled) image via channel
 concatenation, so it learns p(sharp | coarse) and can invent detail the coarse
-input never had. Training is standard DDPM noise prediction:
+input never had. Training uses clean-image (x0) prediction:
 
     t ~ U(0, T);  x_t = sqrt(abar_t) * target + sqrt(1-abar_t) * eps
-    loss = MSE(DiT(x_t, t, coarse), eps)
+    loss = MSE(DiT(x_t, t, coarse), target)
 
-The loss is an aggregation over all noise levels: every batch samples a random
-t, so over training the model is taught to denoise every level -- no unrolling,
-one shared network, one MSE.
+x0-prediction (rather than epsilon-prediction) gives a full-strength gradient at
+every noise level, so the model learns to denoise from pure noise using the
+coarse guide. The loss is an aggregation over all noise levels: every batch
+samples a random t -- no unrolling, one shared network, one MSE.
 """
 
 import math
@@ -21,7 +22,7 @@ import torch.nn.functional as F
 from torch import optim
 from torch.utils.data import DataLoader
 
-from stage8.refiner import DiT, Diffusion
+from stage8.refiner import Diffusion, DiT
 from stage8.refiner_data import (
     RefinerDataset,
     download_coco,
@@ -53,7 +54,9 @@ DOWNSCALE = 4  # coarse condition = target // 4 (=128), upscaled back
 TIMESTEPS = 1000
 BETA_START = 1e-4
 BETA_END = 0.02
-COND_DROPOUT = 0.0  # fraction of steps to blank the coarse condition (enables CFG later)
+COND_DROPOUT = (
+    0.0  # fraction of steps to blank the coarse condition (enables CFG later)
+)
 
 # --- training -----------------------------------------------------------------
 MODEL_FILE = "model_refiner.pt"
@@ -68,9 +71,9 @@ SAVE_EVERY = 5_000
 OUT_DIR = "samples"
 
 # --- sampling -----------------------------------------------------------------
-STRENGTH = 1.0        # 1.0 = pure noise (full generation), <1.0 = SDEdit
+STRENGTH = 1.0  # 1.0 = pure noise (full generation), <1.0 = SDEdit
 SAMPLING_STEPS = 100  # DDIM reverse steps at inference
-ETA = 0.0             # 0 = deterministic DDIM, 1 = DDPM (adds noise each step)
+ETA = 0.0  # 0 = deterministic DDIM, 1 = DDPM (adds noise each step)
 
 
 def lr_for_step(
@@ -256,12 +259,15 @@ def main() -> None:
         eps = torch.randn_like(target)
         x_t = diffusion.q_sample(target, t, eps)
 
-        # predict the noise, condition on the coarse image
-        eps_pred = model(x_t, t, coarse)
-        loss = F.mse_loss(eps_pred, eps)
+        # x0-prediction: predict the clean image directly (conditioned on coarse).
+        # epsilon-prediction under-weights high-noise steps (loss ~ alpha_bar_t),
+        # so the model never learned to denoise from pure noise. Predicting x0
+        # gives a full-strength gradient at every noise level.
+        x0_pred = model(x_t, t, coarse)
+        loss = F.mse_loss(x0_pred, target)
 
         # per-timestep loss breakdown for diagnostics: low / mid / high noise
-        loss_per = F.mse_loss(eps_pred, eps, reduction="none").mean(dim=(1, 2, 3))
+        loss_per = F.mse_loss(x0_pred, target, reduction="none").mean(dim=(1, 2, 3))
         bucket = (t >= 500).long() + (t >= 100).long()  # 0=low, 1=mid, 2=high
         for b in range(3):
             sel = bucket == b
@@ -291,7 +297,11 @@ def main() -> None:
             bucket_cnt = [0, 0, 0]
         if (i + 1) % SAVE_EVERY == 0:
             torch.save(
-                {"model": model.state_dict(), "optimizer": opt.state_dict(), "step": i + 1},
+                {
+                    "model": model.state_dict(),
+                    "optimizer": opt.state_dict(),
+                    "step": i + 1,
+                },
                 MODEL_FILE,
             )
             print(f"saved {MODEL_FILE} (step {i + 1})")
@@ -308,7 +318,12 @@ def main() -> None:
     model.eval()
     with torch.no_grad():
         generated = diffusion.sample(
-            model, coarse, strength=STRENGTH, sampling_steps=SAMPLING_STEPS, eta=ETA, seed=0
+            model,
+            coarse,
+            strength=STRENGTH,
+            sampling_steps=SAMPLING_STEPS,
+            eta=ETA,
+            seed=0,
         )
     os.makedirs(OUT_DIR, exist_ok=True)
     save_sample(

@@ -1,11 +1,11 @@
 """Run the image-to-image diffusion refiner on one sample image.
 
-Loads the checkpoint and denoises from noise, guided by the coarse (downscaled)
-image, showing the strength dial: coarse | strength 0.3 | strength 0.6 |
-strength 1.0 | target.
+Loads the checkpoint, denoises from noise guided by the coarse (downscaled)
+image, and saves a clean 3-panel comparison: input (coarse) | output (refined)
+| target (ground truth).
 
 Usage:
-    stage8-refiner-sample [image_path]
+    stage8-refiner-sample [image_path] [strength]
 """
 
 import os
@@ -32,6 +32,7 @@ from stage8.refiner_train import (
     OUT_DIR,
     SAMPLING_STEPS,
     ETA,
+    STRENGTH,
     TARGET_SIZE,
     TIMESTEPS,
     TOKEN_PATCH,
@@ -39,8 +40,6 @@ from stage8.refiner_train import (
     make_coarse,
 )
 
-# strengths to show in the grid (dial from "sharpen" to "imagine")
-STRENGTHS = [0.3, 0.6, 1.0]
 SEED = 0  # fixed so re-running gives identical results
 
 
@@ -57,15 +56,17 @@ def _to_img(t: torch.Tensor) -> np.ndarray:
 
 
 def main() -> None:
-    """Load the refiner and save a strength-dial inference grid.
+    """Load the refiner and save an input/output/target comparison.
 
-    Pass an image path as argv[1] to test a specific image; otherwise a random
+    Pass an image path as argv[1] to test a specific image, and a strength
+    value as argv[2] (default from refiner_train.STRENGTH); otherwise a random
     dataset image is used.
     """
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"device: {device}")
 
     image_path = sys.argv[1] if len(sys.argv) > 1 else None
+    strength = float(sys.argv[2]) if len(sys.argv) > 2 else STRENGTH
     if image_path:
         img = Image.open(image_path)
         img = crop_square(img).resize((TARGET_SIZE, TARGET_SIZE), Image.BICUBIC)
@@ -104,21 +105,22 @@ def main() -> None:
         print("no checkpoint - using fresh weights (will predict ~noise)")
 
     model.eval()
-    panels = [("coarse input", coarse[0])]
     with torch.no_grad():
-        for s in STRENGTHS:
-            gen = diffusion.sample(
-                model, coarse, strength=s, sampling_steps=SAMPLING_STEPS, eta=ETA, seed=SEED
-            )
-            panels.append((f"strength {s}", gen[0]))
-    panels.append(("target", target))
+        output = diffusion.sample(
+            model, coarse, strength=strength, sampling_steps=SAMPLING_STEPS, eta=ETA, seed=SEED
+        )
 
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, axs = plt.subplots(1, len(panels), figsize=(3.2 * len(panels), 3.4))
+    panels = [
+        ("input (coarse)", coarse[0]),
+        ("output (refined)", output[0]),
+        ("target", target),
+    ]
+    fig, axs = plt.subplots(1, 3, figsize=(9.6, 3.4))
     for ax, (title, img) in zip(axs, panels):
         ax.imshow(_to_img(img))
         ax.set_title(title)
