@@ -1,0 +1,6 @@
+vocab_size=16384
+train 10,526,982,776 tokens, val 9,746 windows
+params: 286,132,256 total | generator 67,108,896 | W_base 201,326,592 | 32 blocks x 6 sub-layers
+checkpoint architecture changed - starting fresh
+fresh optimizer state
+best val so far: 3.9766
