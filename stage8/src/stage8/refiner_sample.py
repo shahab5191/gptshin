@@ -24,6 +24,7 @@ from stage8.refiner_train import (
     DATASET,
     DOWNSCALE,
     EMBED_DIM,
+    GUIDANCE_SCALE,
     IMAGE_DIR,
     MLP_RATIO,
     MODEL_FILE,
@@ -96,18 +97,29 @@ def main() -> None:
     if os.path.exists(MODEL_FILE):
         ckpt = torch.load(MODEL_FILE, map_location="cpu", weights_only=True)
         try:
-            model.load_state_dict(ckpt["model"])
+            # prefer the EMA (smoothed) weights, which give cleaner output than
+            # the raw jittery training weights.
+            if ckpt.get("ema"):
+                model.load_state_dict(ckpt["ema"])
+                print(f"loaded EMA weights from {MODEL_FILE} at step {ckpt.get('step')}")
+            else:
+                model.load_state_dict(ckpt["model"])
+                print(f"loaded {MODEL_FILE} at step {ckpt.get('step')} (no EMA saved)")
         except RuntimeError:
             print("checkpoint architecture mismatch - using fresh (identity) weights")
-        else:
-            print(f"loaded {MODEL_FILE} at step {ckpt.get('step')}")
     else:
         print("no checkpoint - using fresh weights (will predict ~noise)")
 
     model.eval()
     with torch.no_grad():
         output = diffusion.sample(
-            model, coarse, strength=strength, sampling_steps=SAMPLING_STEPS, eta=ETA, seed=SEED
+            model,
+            coarse,
+            strength=strength,
+            sampling_steps=SAMPLING_STEPS,
+            eta=ETA,
+            seed=SEED,
+            guidance_scale=GUIDANCE_SCALE,
         )
 
     import matplotlib

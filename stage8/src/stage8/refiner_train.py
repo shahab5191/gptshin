@@ -82,7 +82,11 @@ OUT_DIR = "samples"
 STRENGTH = 1.0  # 1.0 = pure noise (full generation), <1.0 = SDEdit
 SAMPLING_STEPS = 100  # DDIM reverse steps at inference
 ETA = 0.0  # 0 = deterministic DDIM, 1 = DDPM (adds noise each step)
-GUIDANCE_SCALE = 3.0  # classifier-free guidance (only meaningful if COND_DROPOUT > 0)
+GUIDANCE_SCALE = 1.0  # classifier-free guidance (only meaningful if COND_DROPOUT > 0)
+# NOTE: 1.0 = off. CFG amplifies the unconditional branch, which is barely
+# trained until the model is well-converged, so keep it off (1.0) during early
+# training and raise it (2-3) only once the base model is strong. At 30k steps
+# of a 215M model, guidance=3 actively degraded output vs guidance=1.
 EMA_DECAY = 0.999  # exponential-moving-average of weights for sampling (reduces grain)
 
 
