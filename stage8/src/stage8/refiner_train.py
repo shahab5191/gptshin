@@ -283,13 +283,11 @@ def main() -> None:
         eps = torch.randn_like(target)
         x_t = diffusion.q_sample(target, t, eps)
 
-        # x0-prediction: predict the full clean image directly. Residual
-        # (delta = target - coarse) prediction was tried and rejected: the
-        # residual has only ~4% of the image's energy, so its "predict zero"
-        # baseline (~0.017) is trivially satisfiable and the loss sat flat at
-        # ~0.03 without learning. Predicting x0 gives a meaningful target whose
-        # baseline (~0.1-0.4) forces real reconstruction. Anchoring to the coarse
-        # (which residual provided) is instead handled by CFG at sampling time.
+        # x0-prediction: predict the full clean image directly. This is
+        # well-conditioned at every noise level (the target is always the full
+        # image signal), and its "predict zero" baseline is meaningful enough
+        # (~0.1-0.4) that the loss has to fall to actually learn. Anchoring to
+        # the coarse is provided by classifier-free guidance at sampling.
         x0_pred = model(x_t, t, coarse)
 
         # min-SNR weighting: up-weight low-noise steps (small SNR) that a plain
