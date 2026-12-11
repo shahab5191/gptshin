@@ -1,18 +1,18 @@
 """Train an image-to-image diffusion refiner (no text prompt).
 
 The DiT denoiser is conditioned on the coarse (downscaled) image via channel
-concatenation, so it learns p(sharp | coarse) and can invent detail the coarse
-input never had. Training uses clean-image (x0) prediction with min-SNR
-weighting and a cosine noise schedule:
+concatenation, and predicts the residual detail delta = target - coarse, so it
+only has to generate the new high-frequency content while anchoring to the
+coarse. Training uses min-SNR weighting and a cosine noise schedule:
 
     t ~ U(0, T);  x_t = sqrt(abar_t) * target + sqrt(1-abar_t) * eps
-    loss = min(1, SNR_t) * MSE(DiT(x_t, t, coarse), target)
+    loss = min(1, SNR_t) * MSE(DiT(x_t, t, coarse), target - coarse)
 
-x0-prediction is well-conditioned at every noise level (the target is always
-the full image), unlike v/epsilon prediction which degrade at the extremes. The
-min-SNR weight up-emphasises the low-noise regimes that a plain average drowns
-out. The loss aggregates over all noise levels: every batch samples a random
-t -- no unrolling, one shared network, one MSE.
+Residual prediction is well-conditioned at every noise level (the detail signal
+is meaningful at all t) and reduces hallucinated synthesis of structure that
+should match the coarse. The min-SNR weight up-emphasises the low-noise regimes
+a plain average drowns out. The loss aggregates over all noise levels: every
+batch samples a random t -- no unrolling, one shared network, one MSE.
 """
 
 import math
@@ -35,8 +35,11 @@ from stage8.refiner_data import (
 )
 
 # --- data ---------------------------------------------------------------------
-DATASET = "coco"  # "coco" | "div2k" | "pets" | "small" | "folder"
-IMAGE_DIR = "data/coco"
+# DIV2K: 800 images at 2K resolution, purpose-built for super-resolution, so the
+# "sharp target" contains genuine high-frequency detail (COCO is mostly ~640px,
+# which caps how much crisp detail the refiner can learn to generate).
+DATASET = "div2k"  # "coco" | "div2k" | "pets" | "small" | "folder"
+IMAGE_DIR = "data/div2k"
 TARGET_SIZE = 512  # refiner output resolution
 VAL_IDX = 0
 
@@ -261,22 +264,24 @@ def main() -> None:
         eps = torch.randn_like(target)
         x_t = diffusion.q_sample(target, t, eps)
 
-        # x0-prediction: predict the clean image directly. This is well-conditioned
-        # at every noise level (the target is always the full image signal),
-        # unlike v/epsilon prediction which degenerate: epsilon loses gradient at
-        # high noise (loss -> alpha_bar * MSE), and v collapses to pure noise at
-        # low noise (sqrt(1-abar)->0 removes the image signal). Predicting x0
-        # gives a meaningful reconstruction target at all t.
-        x0_pred = model(x_t, t, coarse)
+        # residual prediction: the model predicts the DETAIL delta = target - coarse
+        # (the high-frequency content the coarse is missing) instead of the full
+        # image. Since the coarse already contains the layout/low-frequencies, the
+        # model only learns to add the new sharp detail, which reduces the
+        # wavy/hallucinated synthesis of structure that should simply match the
+        # coarse.  x0 = coarse + delta_pred.
+        delta = target - coarse
+        delta_pred = model(x_t, t, coarse)
+        x0_pred = coarse + delta_pred
 
         # min-SNR weighting: up-weight low-noise steps (small SNR) that a plain
         # average would drown out, so the model learns the fine-detail regime.
         snr = diffusion.alpha_bar.to(device)[t] / (1.0 - diffusion.alpha_bar.to(device)[t]).clamp_min(1e-8)
         weight = torch.clamp(snr, max=1.0).reshape(-1, 1, 1, 1)  # min(1, SNR_t)
-        loss = (weight * F.mse_loss(x0_pred, target, reduction="none")).mean()
+        loss = (weight * F.mse_loss(delta_pred, delta, reduction="none")).mean()
 
         # per-timestep loss breakdown for diagnostics: low / mid / high noise
-        loss_per = F.mse_loss(x0_pred, target, reduction="none").mean(dim=(1, 2, 3))
+        loss_per = F.mse_loss(delta_pred, delta, reduction="none").mean(dim=(1, 2, 3))
         bucket = (t >= 500).long() + (t >= 100).long()  # 0=low, 1=mid, 2=high
         for b in range(3):
             sel = bucket == b
