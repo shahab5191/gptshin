@@ -68,7 +68,10 @@ COND_DROPOUT = (
 
 # --- training -----------------------------------------------------------------
 MODEL_FILE = "model_refiner.pt"
-STEPS = 50_000
+STEPS = 200_000  # was 50_000: a 215M model needs far more steps; at 50k the
+# cosine LR had already decayed to ~1e-5 and the loss froze at ~0.03. Extending
+# to 200k keeps the LR productive for much longer so the model can actually
+# converge past the "blurry average" phase.
 BATCH_SIZE = 2  # 4 -> 2: fit the ~2x larger model in GPU memory
 LR = 3e-4  # was 1e-4: too low -> the zero-init DiT stalled near "predict zero"
 WEIGHT_DECAY = 0.0  # was 0.01: was pulling the zero-init head back toward zero
