@@ -46,6 +46,7 @@ from stage8.refiner_train import (
 from stage8.refiner_data import crop_square, to_tensor
 from stage8.analyze import (
     InstrumentedDiT,
+    attention_diagnostics,
     attention_maps,
     lap_error,
     layer_contribution,
@@ -199,6 +200,7 @@ def _run_job(job_id: str, image_arr: np.ndarray, target_arr: np.ndarray | None,
 
         # interpretability
         _push(job, "attn", {"layers": attention_maps(model)})
+        _push(job, "attn_diag", attention_diagnostics(model))
         _push(job, "tokens", {"layers": token_feature_maps(model)})
         _push(job, "timestep", timestep_spectrum(model, diffusion))
         _push(job, "weights", weight_stats(model))
@@ -372,6 +374,7 @@ a { color:var(--acc); }
       <button class="tab active" data-pane="overview">Overview</button>
       <button class="tab" data-pane="trajectory">Denoising trajectory</button>
       <button class="tab" data-pane="attention">Attention maps</button>
+      <button class="tab" data-pane="attndiag">Head diagnostics</button>
       <button class="tab" data-pane="tokens">Token activations</button>
       <button class="tab" data-pane="graphs">Graphs</button>
       <button class="tab" data-pane="weights">Weights</button>
@@ -379,6 +382,7 @@ a { color:var(--acc); }
     <div id="overview" class="tabpane active"></div>
     <div id="trajectory" class="tabpane"></div>
     <div id="attention" class="tabpane"></div>
+    <div id="attndiag" class="tabpane"></div>
     <div id="tokens" class="tabpane"></div>
     <div id="graphs" class="tabpane"></div>
     <div id="weights" class="tabpane"></div>
@@ -462,7 +466,7 @@ function runAnalysis(){
   const btn=$('#runBtn'); btn.disabled=true; btn.textContent='Analyzing…';
   $('#status').textContent='uploading…';
   // clear panes
-  ['overview','trajectory','attention','tokens','graphs','weights'].forEach(p=>$('#'+p).innerHTML='');
+  ['overview','trajectory','attention','attndiag','tokens','graphs','weights'].forEach(p=>$('#'+p).innerHTML='');
 
   fetch('/api/analyze',{method:'POST',body:fd}).then(r=>r.json()).then(({job_id})=>{
     const es = new EventSource(`/api/analyze/${job_id}/sse`);
@@ -512,6 +516,27 @@ function runAnalysis(){
       ll[1].heads.forEach((h,i)=>{ html+=`<div><img src="${b64FromArr(h)}"><div class="cap">h${i}</div></div>`; });
       html+='</div></div>';
       $('#attention').innerHTML = html;
+    });
+    es.addEventListener('attn_diag', e=>{
+      const d=JSON.parse(e.data);
+      let html='';
+      Object.entries(d).forEach(([lidx, L])=>{
+        html += '<div class="section"><h2>Layer '+lidx+' — per-head entropy &amp; logit stats</h2>';
+        html += '<div style="font-size:11px;color:var(--dim);margin-bottom:6px">shared map scale p2–p98 = ['+L.vmin.toExponential(2)+', '+L.vmax.toExponential(2)+'] · entropy max log('+L.n_tokens+') = '+L.entropy_max.toFixed(2)+' nats</div>';
+        const cEnt = mkCanvas($('#attndiag'), 160);
+        drawBars(cEnt, L.heads.map(h=>'h'+h.head), L.heads.map(h=>h.entropy), '#3fb950');
+        html += '<div class="heatgrid">';
+        L.heads.forEach(h=>{
+          html += '<div><img src="'+sharedScaleB64(h.map, L.vmin, L.vmax)+'"><div class="cap">h'+h.head+'<br>H='+h.entropy.toFixed(2)+'</div></div>';
+        });
+        html += '</div>';
+        html += '<table><tr><th>head</th><th>entropy (nats)</th><th>norm (1=uniform)</th><th>logit mean</th><th>max-logit mean</th></tr>';
+        L.heads.forEach(h=>{
+          html += '<tr><td>h'+h.head+'</td><td>'+h.entropy.toFixed(2)+'</td><td>'+h.entropy_norm.toFixed(3)+'</td><td>'+((h.logit_mean??0).toFixed(2))+'</td><td>'+((h.logit_max_mean??0).toFixed(2))+'</td></tr>';
+        });
+        html += '</table></div>';
+      });
+      $('#attndiag').innerHTML = html;
     });
     es.addEventListener('tokens', e=>{
       const d=JSON.parse(e.data);
@@ -565,6 +590,24 @@ function arrToCanvas2D(arr){
   ctx.putImageData(id,0,0); return c.toDataURL();
 }
 function b64FromArr(arr){ return arrToCanvas2D(arr); }
+// render an array with a single shared [vmin,vmax] scale and a viridis-like
+// colormap, so different heads are directly comparable.
+function sharedScaleB64(arr, vmin, vmax){
+  const h=arr.length, w=arr[0].length;
+  const c=document.createElement('canvas'); c.width=w; c.height=h;
+  const ctx=c.getContext('2d'); const id=ctx.createImageData(w,h);
+  const rng=(vmax-vmin)||1e-12;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    let t=(arr[y][x]-vmin)/rng; t=t<0?0:(t>1?1:t);
+    // viridis approximation
+    const r=Math.round(255*(0.267+ 1.125*t*(1-t)+ t*(t<0.5? 1.692*(0.5-t): -0.208*(1-t))));
+    const g=Math.round(255*(0.003+ t*(1.404-1.437*t)));
+    const b=Math.round(255*(0.329+ t*(0.693*(0.5-Math.abs(t-0.5)) + 0.660*(1-t))));
+    const i=(y*w+x)*4;
+    id.data[i]=r; id.data[i+1]=g; id.data[i+2]=b; id.data[i+3]=255;
+  }
+  ctx.putImageData(id,0,0); return c.toDataURL();
+}
 function rgbToB64(rgb){
   const h=rgb.length, w=rgb[0].length;
   const c=document.createElement('canvas'); c.width=w; c.height=h;

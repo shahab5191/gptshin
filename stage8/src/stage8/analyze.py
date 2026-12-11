@@ -138,9 +138,10 @@ class InstrumentedDiT(DiT):
                     q_ = q_.reshape(b, n, nhead, hd).transpose(1, 2)
                     k_ = k_.reshape(b, n, nhead, hd).transpose(1, 2)
                     scale = float(hd) ** -0.5
-                    attn = (q_ @ k_.transpose(-2, -1)) * scale
-                    attn = attn.softmax(dim=-1)  # (b, nhead, n, n)
+                    logits = (q_ @ k_.transpose(-2, -1)) * scale  # (b, nhead, n, n)
+                    attn = logits.softmax(dim=-1)
                     self.capture[f"attn_l{lidx}"] = attn.detach().cpu()
+                    self.capture[f"attn_logits_l{lidx}"] = logits.detach().cpu()
                     return output
 
                 return hook
@@ -301,6 +302,87 @@ def attention_maps(model: InstrumentedDiT) -> dict:
         out[key] = {
             "mean": _norm_cpu(recv_map).tolist(),
             "heads": [_norm_cpu(h).tolist() for h in heads],
+        }
+    return out
+
+
+def attention_diagnostics(model: InstrumentedDiT) -> dict:
+    """Deeper per-head attention diagnostics for model analysis.
+
+    For every attention layer, per head, report:
+
+    - **shared-scale maps**: all heads normalized by a *single* shared scale so
+      they can be compared directly. The scale is computed from the p2-p98
+      percentile range (robust to outliers) and can be viewed in log space.
+      Returns the raw un-scaled map plus the shared (vmin, vmax).
+    - **entropy**: -sum_k p_k log p_k per head (nats). Max for uniform over N
+      tokens is log(N); a head near that ceiling is "just diffusing" — it
+      spreads attention nearly uniformly and carries little signal.
+    - **logit stats**: the raw pre-softmax logit magnitudes (mean/max of the
+      largest value per query). Tiny logits => softmax ~ uniform => an
+      under-utilized head (its attention is essentially flat regardless of
+      input).
+
+    Returns a dict keyed by layer, each holding `heads` (list of dicts).
+    """
+    out = {}
+    g = model.grid
+    n_tokens = g * g
+    log_nats = float(np.log(n_tokens))  # entropy ceiling (nats)
+
+    for key, val in model.capture.items():
+        if not key.startswith("attn_l") or key.startswith("attn_logits_"):
+            continue
+        lidx = key[len("attn_l"):]
+        attn = val[0].float()  # (nhead, n, n)
+        logits_key = f"attn_logits_l{lidx}"
+        logits = model.capture.get(logits_key)
+        logits = logits[0].float() if logits is not None else None  # (nhead, n, n)
+
+        nhead, n, _ = attn.shape
+        # per-head "attention received" map (column mean over queries -> n)
+        recv = attn.mean(dim=2)  # (nhead, n) mean attention received per key
+        recv_maps = recv.reshape(nhead, g, g)  # (nhead, g, g)
+
+        # shared scale: p2-p98 percentile over ALL heads/layers is global, but
+        # per-layer is what's asked: compute p2/p98 across all heads in THIS layer.
+        flat = recv_maps.flatten()
+        vmin = float(np.percentile(flat.numpy(), 2.0))
+        vmax = float(np.percentile(flat.numpy(), 98.0))
+        if vmax <= vmin:
+            vmax = vmin + 1e-8
+
+        heads = []
+        for h in range(nhead):
+            p = attn[h]  # (n, n)
+            # entropy per query, then mean over queries -> per-head entropy
+            eps = 1e-12
+            H = -(p * torch.log(p + eps)).sum(dim=-1).mean().item()  # (nats)
+            # logit stats (pre-softmax)
+            lg = {}
+            if logits is not None:
+                lh = logits[h]  # (n, n)
+                # max logit per query dominates the softmax argmax
+                max_per_query = lh.max(dim=-1).values
+                lg = {
+                    "logit_mean": float(lh.mean()),
+                    "logit_max_mean": float(max_per_query.mean()),
+                    "logit_abs_mean": float(lh.abs().mean()),
+                }
+            heads.append({
+                "head": h,
+                "entropy": H,
+                "entropy_norm": H / log_nats,   # 1.0 = perfectly uniform
+                "map": recv_maps[h].numpy().tolist(),  # raw, un-scaled
+                **lg,
+            })
+
+        out[lidx] = {
+            "vmin": vmin,
+            "vmax": vmax,
+            "n_tokens": n_tokens,
+            "entropy_max": log_nats,
+            "heads": heads,
         }
     return out
 
