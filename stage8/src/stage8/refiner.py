@@ -8,17 +8,17 @@ regression/VAE refiners lack ("what is lost is lost").
 Two pieces, cleanly separated:
 
 1. `DiT` -- the network. A patch transformer that takes the 6-channel
-   [noisy x_t (3) | coarse (3)] input plus a timestep, and predicts v (a blend
-   of noise and clean image that denoises well at every noise level).
-2. `Diffusion` -- the recipe. The noise schedule (beta/alpha), `q_sample`
-   (forward noising), and `sample` (reverse denoising) with a `strength` dial
+   [noisy x_t (3) | coarse (3)] input plus a timestep, and predicts the clean
+   image x0 directly (x0-prediction, which is well-conditioned at every noise
+   level). A convolutional upsampling head decodes tokens back to pixels.
+2. `Diffusion` -- the recipe. A cosine noise schedule, `q_sample` (forward
+   noising), and `sample` (reverse denoising) with a `strength` dial
    (1.0 = pure noise / full generation, <1.0 = SDEdit from half-noised coarse).
 
 Training (see refiner_train.py):
 
     t ~ U(0, T);  x_t = sqrt(abar_t) * target + sqrt(1-abar_t) * eps
-    v = sqrt(abar_t) * eps - sqrt(1-abar_t) * target
-    loss = MSE(DiT(x_t, t, coarse), v)
+    loss = min(1, SNR_t) * MSE(DiT(x_t, t, coarse), target)
 """
 
 import math
@@ -60,12 +60,13 @@ class TimestepEmbedding(nn.Module):
 
 
 class DiT(nn.Module):
-    """Diffusion transformer denoiser: predicts v from (noisy x_t, t, coarse).
+    """Diffusion transformer denoiser: predicts the clean image x0 from (noisy x_t, t, coarse).
 
     The coarse condition is concatenated along channels with the noisy image, so
-    the model sees 6 channels total. It predicts v = sqrt(abar_t)*eps -
-    sqrt(1-abar_t)*x0, a blend that behaves like x0-prediction at high noise and
-    epsilon-prediction at low noise, giving balanced training gradients.
+    the model sees 6 channels total. It predicts the clean image directly
+    (x0-prediction), which is well-conditioned at every noise level: the target
+    is always the full image signal, unlike v/epsilon prediction which degrade
+    at the low/high noise extremes.
     """
 
     def __init__(
@@ -86,6 +87,7 @@ class DiT(nn.Module):
         self.img_size = img_size
         self.patch_size = patch_size
         self.out_ch = in_ch
+        self.embed_dim = embed_dim
         self.grid = img_size // patch_size
         self.n_patches = self.grid * self.grid
         total_ch = in_ch + cond_ch
@@ -95,10 +97,12 @@ class DiT(nn.Module):
         self.pos_embed = nn.Embedding(self.n_patches, embed_dim)
         self.t_embed = TimestepEmbedding(t_dim, embed_dim)
 
+        encoder_ff_size = int(embed_dim * mlp_ratio)
+
         enc_layer = nn.TransformerEncoderLayer(
             d_model=embed_dim,
             nhead=n_heads,
-            dim_feedforward=int(embed_dim * mlp_ratio),
+            dim_feedforward=encoder_ff_size,
             dropout=dropout,
             activation=F.gelu,
             batch_first=True,
@@ -107,13 +111,48 @@ class DiT(nn.Module):
         self.encoder = nn.TransformerEncoder(enc_layer, n_layers)
 
         self.norm_out = nn.LayerNorm(embed_dim)
-        self.head = nn.Linear(embed_dim, patch_size * patch_size * in_ch)
+
+        # Convolutional upsampling decoder head. Instead of a linear head that
+        # emits each patch's pixels in isolation (which leaves seams at patch
+        # boundaries), reshape the tokens into a spatial (grid x grid) feature
+        # map and grow it to full image resolution with overlapping conv kernels.
+        # Overlap means adjacent pixels are computed from shared features, so the
+        # patch grid dissolves and no blocky seams can form. This is the same
+        # "conv writes the pixels" pattern modern DiTs (SD3/Flux) use.
+        self.head = self._make_upsample_head(embed_dim, in_ch, patch_size)
 
         nn.init.normal_(self.pos_embed.weight, std=embed_dim**-0.5)
-        # zero-init the head so a fresh model predicts zero noise (the correct
-        # prior at high t where the input is mostly noise).
-        nn.init.zeros_(self.head.weight)
-        nn.init.zeros_(self.head.bias)
+        # zero-init the final conv so a fresh model predicts zero (correct prior
+        # at high t where the input is mostly noise).
+        nn.init.zeros_(self.head[-1].weight)
+        nn.init.zeros_(self.head[-1].bias)
+
+    @staticmethod
+    def _make_upsample_head(embed_dim: int, out_ch: int, patch_size: int) -> nn.Sequential:
+        """Build the conv upsampling decoder: (grid x grid x embed) -> (out_ch, H, W).
+
+        The number of upsampling blocks depends on the patch size (each block
+        doubles spatial resolution), so any patch_size is supported.
+        """
+        n_ups = 0
+        while patch_size > 1:
+            patch_size //= 2
+            n_ups += 1
+
+        layers: list[nn.Module] = []
+        channels = embed_dim
+        for _ in range(n_ups):
+            out_c = max(out_ch * 16, channels // 2)
+            layers.append(
+                nn.ConvTranspose2d(channels, out_c, kernel_size=3, stride=2, padding=1, output_padding=1)
+            )
+            layers.append(nn.SiLU())
+            layers.append(nn.Conv2d(out_c, out_c, kernel_size=3, padding=1))
+            layers.append(nn.SiLU())
+            channels = out_c
+        # final projection to the target channel count
+        layers.append(nn.Conv2d(channels, out_ch, kernel_size=3, padding=1))
+        return nn.Sequential(*layers)
 
     def _patchify(self, x: Tensor) -> Tensor:
         B, C, H, W = x.shape
@@ -134,7 +173,7 @@ class DiT(nn.Module):
         )
 
     def forward(self, x_t: Tensor, t: Tensor, coarse: Tensor) -> Tensor:
-        """Predict v = sqrt(abar_t)*eps - sqrt(1-abar_t)*x0, conditioned on coarse.
+        """Predict the clean image x0, conditioned on the coarse image.
 
         args:
         - x_t: noisy image (B, in_ch, H, W)
@@ -142,31 +181,48 @@ class DiT(nn.Module):
         - coarse: coarse guide (B, cond_ch, H, W)
 
         return:
-        - predicted v (B, in_ch, H, W)
+        - predicted clean image x0 (B, in_ch, H, W)
         """
         x = torch.cat([x_t, coarse], dim=1)  # (B, in_ch+cond_ch, H, W)
         tok = self.patch_proj(self._patchify(x))
         tok = (
-            tok
-            + self.pos_embed.weight[: self.n_patches]
-            + self.t_embed(t)[:, None, :]
+            tok + self.pos_embed.weight[: self.n_patches] + self.t_embed(t)[:, None, :]
         )
         out = self.encoder(tok)
-        return self._unpatchify(self.head(self.norm_out(out)))
+        h = self.norm_out(out)  # (B, N, embed_dim)
+        # reshape token features into a spatial grid and upsample to image size
+        B = x_t.shape[0]
+        h = h.reshape(B, self.grid, self.grid, self.embed_dim).permute(0, 3, 1, 2)
+        return self.head(h)  # (B, in_ch, img_size, img_size)
 
 
 class Diffusion:
-    """DDPM noise schedule and reverse sampling (the recipe around the DiT)."""
+    """DDPM noise schedule and reverse sampling (the recipe around the DiT).
+
+    Uses a cosine alpha-bar schedule (Nichol & Dhariwal 2021): compared to a
+    linear beta schedule, it spreads more timesteps through the low-noise
+    regime, so the model is trained much more at the fine-detail levels that a
+    linear schedule under-serves (the cause of noisy/grainy output).
+    """
 
     def __init__(
         self, timesteps: int = 1000, beta_start: float = 1e-4, beta_end: float = 0.02
     ):
         self.timesteps = timesteps
-        betas = torch.linspace(beta_start, beta_end, timesteps)
-        alphas = 1.0 - betas
-        self.betas = betas
-        self.alphas = alphas
-        self.alpha_bar = torch.cumprod(alphas, dim=0)  # (T,) cumulative products
+
+        # cosine alpha_bar schedule
+        s = 0.008
+        steps = torch.arange(timesteps + 1, dtype=torch.float32)
+        alpha_bar = torch.cos((steps / timesteps + s) / (1 + s) * (torch.pi / 2)) ** 2
+        alpha_bar = alpha_bar / alpha_bar[0]  # normalize so abar[0] = 1
+        self.alpha_bar = alpha_bar[1:].clip(0.0, 1.0 - 1e-4)  # (T,) abar_t for t=0..T-1
+
+        # recover per-step alphas and betas from the cumulative products
+        alphas = self.alpha_bar[1:] / self.alpha_bar[:-1].clamp_min(1e-8)
+        alphas = torch.cat([self.alpha_bar[:1], alphas])  # alpha_0 = abar_0
+        self.alphas = alphas.clamp(0.0, 1.0 - 1e-4)
+        self.betas = 1.0 - self.alphas
+
         self.sqrt_alpha_bar = torch.sqrt(self.alpha_bar)
         self.sqrt_one_minus_alpha_bar = torch.sqrt(1.0 - self.alpha_bar)
 
@@ -218,7 +274,11 @@ class Diffusion:
         T = self.timesteps
         alpha_bar = self.alpha_bar.to(device)
 
-        g = torch.Generator(device=device).manual_seed(seed) if seed is not None else None
+        g = (
+            torch.Generator(device=device).manual_seed(seed)
+            if seed is not None
+            else None
+        )
 
         def noise(shape):
             if g is not None:
@@ -238,19 +298,18 @@ class Diffusion:
         times = torch.linspace(t_start - 1, 0, n + 1, device=device).long()
         times = torch.unique(times, sorted=True).flip(0)  # strictly descending
 
-        # 3) reverse loop (v-prediction DDIM): predict v, recover x0 and noise
+        # 3) reverse loop (x0-prediction DDIM): predict the clean image, denoise
         for i in range(len(times) - 1):
             t = times[i].item()
             s = times[i + 1].item()
             t_t = torch.full((B,), t, device=device, dtype=torch.long)
-            v_pred = model(x, t_t, coarse)  # v = sqrt(abar_t)*eps - sqrt(1-abar_t)*x0
+            x0_pred = model(x, t_t, coarse)  # predicted clean image (B, C, H, W)
 
             abar_t = alpha_bar[t]
             abar_s = alpha_bar[s]
-            # recover the clean image and the noise from v
-            x0_pred = torch.sqrt(abar_t) * x - torch.sqrt(1.0 - abar_t) * v_pred
-            eps = torch.sqrt(abar_t) * v_pred + torch.sqrt(1.0 - abar_t) * x
             x0_pred = x0_pred.clamp(-1.0, 1.0)
+            # recover the noise implied by the clean-image prediction
+            eps = (x - torch.sqrt(abar_t) * x0_pred) / torch.sqrt(1.0 - abar_t).clamp_min(1e-8)
 
             # DDIM noise scale (0 when eta=0, DDPM noise when eta=1)
             sigma = (
