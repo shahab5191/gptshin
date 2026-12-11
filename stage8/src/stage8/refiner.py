@@ -8,18 +8,18 @@ regression/VAE refiners lack ("what is lost is lost").
 Two pieces, cleanly separated:
 
 1. `DiT` -- the network. A patch transformer that takes the 6-channel
-   [noisy x_t (3) | coarse (3)] input plus a timestep, and predicts the detail
-   delta = x0 - coarse (residual prediction: the model only generates the new
-   high-frequency detail, anchored to the coarse). A conv upsampling head
-   decodes tokens back to pixels.
+   [noisy x_t (3) | coarse (3)] input plus a timestep, and predicts the clean
+   image x0 directly (x0-prediction, which is well-conditioned at every noise
+   level). A convolutional upsampling head decodes tokens back to pixels.
 2. `Diffusion` -- the recipe. A cosine noise schedule, `q_sample` (forward
    noising), and `sample` (reverse denoising) with a `strength` dial
-   (1.0 = pure noise / full generation, <1.0 = SDEdit from half-noised coarse).
+   (1.0 = pure noise / full generation, <1.0 = SDEdit from half-noised coarse)
+   and classifier-free guidance (`guidance_scale`).
 
 Training (see refiner_train.py):
 
     t ~ U(0, T);  x_t = sqrt(abar_t) * target + sqrt(1-abar_t) * eps
-    loss = min(1, SNR_t) * MSE(DiT(x_t, t, coarse), target - coarse)
+    loss = min(1, SNR_t) * MSE(DiT(x_t, t, coarse), target)
 """
 
 import math
@@ -61,14 +61,14 @@ class TimestepEmbedding(nn.Module):
 
 
 class DiT(nn.Module):
-    """Diffusion transformer denoiser: predicts the detail delta = x0 - coarse.
+    """Diffusion transformer denoiser: predicts the clean image x0 from (noisy x_t, t, coarse).
 
     The coarse condition is concatenated along channels with the noisy image, so
-    the model sees 6 channels total. It predicts the residual detail (the
-    high-frequency content the coarse is missing) rather than the full image, so
-    it only has to learn the new sharp detail -- reducing hallucinated synthesis
-    of structure that should simply match the coarse. This is well-conditioned at
-    every noise level (the target is always the full detail signal).
+    the model sees 6 channels total. It predicts the clean image directly
+    (x0-prediction), which is well-conditioned at every noise level: the target
+    is always the full image signal, unlike v/epsilon prediction which degrade at
+    the low/high noise extremes. Anchoring to the coarse is provided by
+    classifier-free guidance at sampling time, not by residual prediction.
     """
 
     def __init__(
@@ -175,7 +175,7 @@ class DiT(nn.Module):
         )
 
     def forward(self, x_t: Tensor, t: Tensor, coarse: Tensor) -> Tensor:
-        """Predict the detail delta = x0 - coarse, conditioned on the coarse image.
+        """Predict the clean image x0, conditioned on the coarse image.
 
         args:
         - x_t: noisy image (B, in_ch, H, W)
@@ -183,7 +183,7 @@ class DiT(nn.Module):
         - coarse: coarse guide (B, cond_ch, H, W)
 
         return:
-        - predicted detail delta (B, in_ch, H, W); x0 = coarse + delta
+        - predicted clean image x0 (B, in_ch, H, W)
         """
         x = torch.cat([x_t, coarse], dim=1)  # (B, in_ch+cond_ch, H, W)
         tok = self.patch_proj(self._patchify(x))
@@ -306,8 +306,7 @@ class Diffusion:
         times = torch.linspace(t_start - 1, 0, n + 1, device=device).long()
         times = torch.unique(times, sorted=True).flip(0)  # strictly descending
 
-        # 3) reverse loop (residual x0-prediction DDIM): predict detail delta,
-        #    reconstruct the clean image as coarse + delta, then denoise
+        # 3) reverse loop (x0-prediction DDIM): predict the clean image, denoise
         use_cfg = guidance_scale > 1.0
         zero_coarse = torch.zeros_like(coarse)
         for i in range(len(times) - 1):
@@ -318,13 +317,13 @@ class Diffusion:
             if use_cfg:
                 # classifier-free guidance: run conditional and unconditional,
                 # push the prediction toward the conditional answer.
-                delta_cond = model(x, t_t, coarse)
-                delta_uncond = model(x, t_t, zero_coarse)
-                delta_pred = delta_uncond + guidance_scale * (delta_cond - delta_uncond)
+                x0_cond = model(x, t_t, coarse)
+                x0_uncond = model(x, t_t, zero_coarse)
+                x0_pred = x0_uncond + guidance_scale * (x0_cond - x0_uncond)
             else:
-                delta_pred = model(x, t_t, coarse)  # predicted detail (B, C, H, W)
+                x0_pred = model(x, t_t, coarse)  # predicted clean image (B, C, H, W)
 
-            x0_pred = (coarse + delta_pred).clamp(-1.0, 1.0)
+            x0_pred = x0_pred.clamp(-1.0, 1.0)
 
             abar_t = alpha_bar[t]
             abar_s = alpha_bar[s]

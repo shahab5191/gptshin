@@ -1,18 +1,20 @@
 """Train an image-to-image diffusion refiner (no text prompt).
 
 The DiT denoiser is conditioned on the coarse (downscaled) image via channel
-concatenation, and predicts the residual detail delta = target - coarse, so it
-only has to generate the new high-frequency content while anchoring to the
-coarse. Training uses min-SNR weighting and a cosine noise schedule:
+concatenation, and predicts the full clean image x0 (anchoring to the coarse is
+done by classifier-free guidance at sampling, not by residual prediction).
+Training uses min-SNR weighting and a cosine noise schedule:
 
     t ~ U(0, T);  x_t = sqrt(abar_t) * target + sqrt(1-abar_t) * eps
-    loss = min(1, SNR_t) * MSE(DiT(x_t, t, coarse), target - coarse)
+    loss = min(1, SNR_t) * MSE(DiT(x_t, t, coarse), target)
 
-Residual prediction is well-conditioned at every noise level (the detail signal
-is meaningful at all t) and reduces hallucinated synthesis of structure that
-should match the coarse. The min-SNR weight up-emphasises the low-noise regimes
-a plain average drowns out. The loss aggregates over all noise levels: every
-batch samples a random t -- no unrolling, one shared network, one MSE.
+x0-prediction is well-conditioned at every noise level (the target is always
+the full image signal). Residual (delta) prediction was rejected: the residual
+has only ~4% of the image's energy, so its "predict zero" baseline is trivially
+satisfiable and the loss sat without learning. The min-SNR weight up-emphasises
+the low-noise regimes a plain average drowns out. The loss aggregates over all
+noise levels: every batch samples a random t -- no unrolling, one shared
+network, one MSE.
 """
 
 import math
@@ -281,24 +283,23 @@ def main() -> None:
         eps = torch.randn_like(target)
         x_t = diffusion.q_sample(target, t, eps)
 
-        # residual prediction: the model predicts the DETAIL delta = target - coarse
-        # (the high-frequency content the coarse is missing) instead of the full
-        # image. Since the coarse already contains the layout/low-frequencies, the
-        # model only learns to add the new sharp detail, which reduces the
-        # wavy/hallucinated synthesis of structure that should simply match the
-        # coarse.  x0 = coarse + delta_pred.
-        delta = target - coarse
-        delta_pred = model(x_t, t, coarse)
-        x0_pred = coarse + delta_pred
+        # x0-prediction: predict the full clean image directly. Residual
+        # (delta = target - coarse) prediction was tried and rejected: the
+        # residual has only ~4% of the image's energy, so its "predict zero"
+        # baseline (~0.017) is trivially satisfiable and the loss sat flat at
+        # ~0.03 without learning. Predicting x0 gives a meaningful target whose
+        # baseline (~0.1-0.4) forces real reconstruction. Anchoring to the coarse
+        # (which residual provided) is instead handled by CFG at sampling time.
+        x0_pred = model(x_t, t, coarse)
 
         # min-SNR weighting: up-weight low-noise steps (small SNR) that a plain
         # average would drown out, so the model learns the fine-detail regime.
         snr = diffusion.alpha_bar.to(device)[t] / (1.0 - diffusion.alpha_bar.to(device)[t]).clamp_min(1e-8)
         weight = torch.clamp(snr, max=1.0).reshape(-1, 1, 1, 1)  # min(1, SNR_t)
-        loss = (weight * F.mse_loss(delta_pred, delta, reduction="none")).mean()
+        loss = (weight * F.mse_loss(x0_pred, target, reduction="none")).mean()
 
         # per-timestep loss breakdown for diagnostics: low / mid / high noise
-        loss_per = F.mse_loss(delta_pred, delta, reduction="none").mean(dim=(1, 2, 3))
+        loss_per = F.mse_loss(x0_pred, target, reduction="none").mean(dim=(1, 2, 3))
         bucket = (t >= 500).long() + (t >= 100).long()  # 0=low, 1=mid, 2=high
         for b in range(3):
             sel = bucket == b
