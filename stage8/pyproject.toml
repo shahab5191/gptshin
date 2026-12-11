@@ -8,11 +8,14 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "fastapi>=0.167.0",
     "matplotlib>=3.11.2",
     "numpy>=2.5.4",
     "pillow>=11.0.0",
+    "python-multipart>=0.0.34",
     "torch>=2.15.0",
     "torchvision>=0.20.0",
+    "uvicorn>=0.56.0",
 ]
 
 [project.scripts]
@@ -20,6 +23,7 @@ stage8 = "stage8:main"
 stage8-rollout = "stage8.rollout:main"
 stage8-refiner = "stage8.refiner_train:main"
 stage8-refiner-sample = "stage8.refiner_sample:main"
+stage8-analysis-serve = "stage8.serve:main"
 
 [build-system]
 requires = ["uv_build>=0.12.24,<0.13.0"]
