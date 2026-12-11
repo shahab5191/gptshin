@@ -252,6 +252,7 @@ class Diffusion:
         sampling_steps: int = 100,
         eta: float = 0.0,
         seed: int | None = None,
+        guidance_scale: float = 1.0,
     ) -> Tensor:
         """Reverse denoising: noise -> sharp image, guided by `coarse` each step.
 
@@ -267,6 +268,11 @@ class Diffusion:
         - sampling_steps: number of denoising steps (model calls)
         - eta: 0 = deterministic DDIM, 1 = DDPM
         - seed: optional RNG seed for reproducibility
+        - guidance_scale: classifier-free guidance strength. >1 amplifies the
+          coarse condition (only trained if COND_DROPOUT > 0): the model is run
+          with and without the coarse, and the result is pushed away from the
+          unconditional answer toward the conditional one, anchoring the output
+          to the guide.
 
         return:
         - generated sharp image (B, C, H, W) in [-1, 1]
@@ -302,11 +308,22 @@ class Diffusion:
 
         # 3) reverse loop (residual x0-prediction DDIM): predict detail delta,
         #    reconstruct the clean image as coarse + delta, then denoise
+        use_cfg = guidance_scale > 1.0
+        zero_coarse = torch.zeros_like(coarse)
         for i in range(len(times) - 1):
             t = times[i].item()
             s = times[i + 1].item()
             t_t = torch.full((B,), t, device=device, dtype=torch.long)
-            delta_pred = model(x, t_t, coarse)  # predicted detail (B, C, H, W)
+
+            if use_cfg:
+                # classifier-free guidance: run conditional and unconditional,
+                # push the prediction toward the conditional answer.
+                delta_cond = model(x, t_t, coarse)
+                delta_uncond = model(x, t_t, zero_coarse)
+                delta_pred = delta_uncond + guidance_scale * (delta_cond - delta_uncond)
+            else:
+                delta_pred = model(x, t_t, coarse)  # predicted detail (B, C, H, W)
+
             x0_pred = (coarse + delta_pred).clamp(-1.0, 1.0)
 
             abar_t = alpha_bar[t]

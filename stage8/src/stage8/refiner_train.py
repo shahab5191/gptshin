@@ -49,9 +49,9 @@ VAL_IDX = 0
 # noise (loss gets capped at 1 - embed/(patch^2*3)). patch 16 -> 3*16*16 = 768
 # output values per token, so embed_dim = 768 exactly matches it (no bottleneck).
 TOKEN_PATCH = 16  # token patch size (512/16 = 32x32 = 1024 tokens)
-EMBED_DIM = 768
-N_HEADS = 12
-N_LAYERS = 12
+EMBED_DIM = 1024  # 768 -> 1024: more capacity for crisp detail (~2x params)
+N_HEADS = 16
+N_LAYERS = 16  # 12 -> 16: deeper
 MLP_RATIO = 4.0
 DOWNSCALE = 4  # coarse condition = target // 4 (=128), upscaled back
 
@@ -60,13 +60,14 @@ TIMESTEPS = 1000
 BETA_START = 1e-4
 BETA_END = 0.02
 COND_DROPOUT = (
-    0.0  # fraction of steps to blank the coarse condition (enables CFG later)
+    0.1  # blank the coarse 10% of steps so the model learns unconditional
+    # denoising, enabling classifier-free guidance (CFG) at inference
 )
 
 # --- training -----------------------------------------------------------------
 MODEL_FILE = "model_refiner.pt"
 STEPS = 50_000
-BATCH_SIZE = 4
+BATCH_SIZE = 2  # 4 -> 2: fit the ~2x larger model in GPU memory
 LR = 3e-4  # was 1e-4: too low -> the zero-init DiT stalled near "predict zero"
 WEIGHT_DECAY = 0.0  # was 0.01: was pulling the zero-init head back toward zero
 WARMUP_STEPS = 500
@@ -79,6 +80,8 @@ OUT_DIR = "samples"
 STRENGTH = 1.0  # 1.0 = pure noise (full generation), <1.0 = SDEdit
 SAMPLING_STEPS = 100  # DDIM reverse steps at inference
 ETA = 0.0  # 0 = deterministic DDIM, 1 = DDPM (adds noise each step)
+GUIDANCE_SCALE = 3.0  # classifier-free guidance (only meaningful if COND_DROPOUT > 0)
+EMA_DECAY = 0.999  # exponential-moving-average of weights for sampling (reduces grain)
 
 
 def lr_for_step(
@@ -221,6 +224,18 @@ def main() -> None:
 
     opt = optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
 
+    # EMA copy: sampling from the exponentially-averaged weights, rather than the
+    # raw weights (which jitter step-to-step at lr 3e-4), removes grain/wavy noise.
+    ema = None
+    if EMA_DECAY > 0:
+        ema = {k: v.detach().clone() for k, v in model.state_dict().items()}
+
+    def update_ema() -> None:
+        """Update the EMA copy toward the current model weights."""
+        if ema is not None:
+            for k, v in model.state_dict().items():
+                ema[k].mul_(EMA_DECAY).add_(v.detach(), alpha=1.0 - EMA_DECAY)
+
     start_step = 0
     if os.path.exists(MODEL_FILE):
         ckpt = torch.load(MODEL_FILE, map_location="cpu", weights_only=True)
@@ -231,6 +246,8 @@ def main() -> None:
         else:
             opt.load_state_dict(ckpt["optimizer"])
             start_step = ckpt["step"]
+            if ema is not None and "ema" in ckpt:
+                ema = {k: v.to(device) for k, v in ckpt["ema"].items()}
             print(f"resumed from {MODEL_FILE} at step {start_step}")
 
     model.train()
@@ -293,6 +310,7 @@ def main() -> None:
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
+        update_ema()
         running += loss.item()
 
         if (i + 1) % LOG_EVERY == 0:
@@ -313,6 +331,7 @@ def main() -> None:
             torch.save(
                 {
                     "model": model.state_dict(),
+                    "ema": ema if ema is not None else {},
                     "optimizer": opt.state_dict(),
                     "step": i + 1,
                 },
@@ -321,23 +340,33 @@ def main() -> None:
             print(f"saved {MODEL_FILE} (step {i + 1})")
 
     torch.save(
-        {"model": model.state_dict(), "optimizer": opt.state_dict(), "step": STEPS},
+        {
+            "model": model.state_dict(),
+            "ema": ema if ema is not None else {},
+            "optimizer": opt.state_dict(),
+            "step": STEPS,
+        },
         MODEL_FILE,
     )
     print(f"saved final {MODEL_FILE}")
 
-    # demo: denoise from noise, guided by the coarse image
+    # demo: denoise from noise, guided by the coarse image (using EMA weights)
     target = ds[VAL_IDX].to(device)
     coarse = make_coarse(target.unsqueeze(0), DOWNSCALE)
-    model.eval()
+    sample_model = model
+    if ema is not None:
+        # load the EMA (smoothed) weights for sampling
+        sample_model.load_state_dict(ema)
+    sample_model.eval()
     with torch.no_grad():
         generated = diffusion.sample(
-            model,
+            sample_model,
             coarse,
             strength=STRENGTH,
             sampling_steps=SAMPLING_STEPS,
             eta=ETA,
             seed=0,
+            guidance_scale=GUIDANCE_SCALE,
         )
     os.makedirs(OUT_DIR, exist_ok=True)
     save_sample(
