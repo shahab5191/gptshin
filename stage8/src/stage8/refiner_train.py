@@ -27,6 +27,7 @@ from torch import optim
 from torch.utils.data import DataLoader
 
 from stage8.refiner import Diffusion, DiT
+from stage8.lpips import PerceptualLoss
 from stage8.refiner_data import (
     RefinerDataset,
     download_coco,
@@ -91,6 +92,15 @@ GUIDANCE_SCALE = 1.0  # classifier-free guidance (only meaningful if COND_DROPOU
 # training and raise it (2-3) only once the base model is strong. At 30k steps
 # of a 215M model, guidance=3 actively degraded output vs guidance=1.
 EMA_DECAY = 0.999  # exponential-moving-average of weights for sampling (reduces grain)
+
+# --- perceptual loss ----------------------------------------------------------
+PERC_WEIGHT = 0.005  # weight of the VGG perceptual (LPIPS-style) loss; 0 = off.
+# Plain MSE averages toward the blurry mean, so the model plays it safe and
+# adds almost no detail (16x less high-frequency energy than the target after
+# 200k steps). A perceptual loss rewards sharp texture/structure, pulling the
+# output off the blurry mean. NOTE: the raw VGG feature MSE is ~50 (vs ~0.03
+# x0-MSE), so this must be kept small (0.005 * 50 ~ 0.25) to nudge rather than
+# drown the reconstruction term.
 
 
 def lr_for_step(
@@ -232,6 +242,7 @@ def main() -> None:
     print(f"DiT denoiser params: {sum(p.numel() for p in model.parameters()):,}")
 
     opt = optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+    perc = PerceptualLoss(device=device) if PERC_WEIGHT > 0 else None
 
     # EMA copy: sampling from the exponentially-averaged weights, rather than the
     # raw weights (which jitter step-to-step at lr 3e-4), removes grain/wavy noise.
@@ -302,6 +313,11 @@ def main() -> None:
         snr = diffusion.alpha_bar.to(device)[t] / (1.0 - diffusion.alpha_bar.to(device)[t]).clamp_min(1e-8)
         weight = torch.clamp(snr, max=1.0).reshape(-1, 1, 1, 1)  # min(1, SNR_t)
         loss = (weight * F.mse_loss(x0_pred, target, reduction="none")).mean()
+
+        # perceptual (LPIPS-style) loss: rewards sharp texture/structure instead
+        # of the blurry pixel-mean, pulling the output off the "safe blur" plateau.
+        if perc is not None:
+            loss = loss + PERC_WEIGHT * perc((x0_pred + 1) / 2, (target + 1) / 2)
 
         # per-timestep loss breakdown for diagnostics: low / mid / high noise
         loss_per = F.mse_loss(x0_pred, target, reduction="none").mean(dim=(1, 2, 3))
