@@ -28,3 +28,7 @@ stage5/data/
 # Downloaded datasets (all stages)
 data/
 
+
+# Generated sample images (refiner output)
+samples/
+stage8/samples/
