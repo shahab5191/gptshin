@@ -123,13 +123,45 @@ GUIDANCE_SCALE = 2.5  # classifier-free guidance (only meaningful if COND_DROPOU
 EMA_DECAY = 0.999  # exponential-moving-average of weights for sampling (reduces grain)
 
 # --- perceptual loss ----------------------------------------------------------
-PERC_WEIGHT = 0.005  # weight of the VGG perceptual (LPIPS-style) loss; 0 = off.
+PERC_WEIGHT = 0.05  # weight of the VGG perceptual (LPIPS-style) loss; 0 = off.
 # Plain MSE averages toward the blurry mean, so the model plays it safe and
-# adds almost no detail (16x less high-frequency energy than the target after
-# 200k steps). A perceptual loss rewards sharp texture/structure, pulling the
-# output off the blurry mean. NOTE: the raw VGG feature MSE is ~50 (vs ~0.03
-# x0-MSE), so this must be kept small (0.005 * 50 ~ 0.25) to nudge rather than
-# drown the reconstruction term.
+# adds almost no detail. A perceptual loss rewards sharp texture/structure,
+# pulling the output off the "safe blur" plateau. The raw VGG feature MSE is
+# ~50 (vs ~0.03 x0-MSE), so this is a RELATIVE weight: 0.05 * 50 ~ 2.5, which is
+# a meaningful nudge (was 0.005 -> ~0.25, far too timid and the model stayed
+# blurry/close-to-coarse on hard faces).
+
+# --- loss recipe ---------------------------------------------------------------
+L1_WEIGHT = 1.0     # L1 (MAE) term on the reconstructed x0 -- sharper than MSE
+SSIM_WEIGHT = 0.2   # structural term rewarding edge/texture alignment
+LOSS = "hybrid"     # "mse" (legacy) | "hybrid" (L1 + SSIM + perceptual)
+# The hybrid recipe (L1 + SSIM + perceptual) is the standard super-resolution /
+# restoration objective: L1 keeps brightness faithful without MSE's blur bias,
+# SSIM rewards structure/edges, and perceptual rewards high-frequency texture.
+
+
+def _ssim_loss(x: torch.Tensor, y: torch.Tensor, window: int = 11) -> torch.Tensor:
+    """Differentiable SSIM loss (1 - SSIM) using average-pool windows (GPU-friendly).
+
+    x, y: (B, C, H, W) in [-1, 1]. Returns a positive scalar (the structural
+    dissimilarity), lower is better.
+    """
+    x01, y01 = (x + 1) / 2, (y + 1) / 2
+
+    def _mean(z):
+        return F.avg_pool2d(z, window, stride=1, padding=window // 2)
+
+    mu_x, mu_y = _mean(x01), _mean(y01)
+    sig_x = _mean(x01 * x01) - mu_x * mu_x
+    sig_y = _mean(y01 * y01) - mu_y * mu_y
+    sig_xy = _mean(x01 * y01) - mu_x * mu_y
+    c1, c2 = 0.01**2, 0.03**2
+    ssim_map = (
+        (2 * mu_x * mu_y + c1) * (2 * sig_xy + c2)
+    ) / (
+        (mu_x**2 + mu_y**2 + c1) * (sig_x + sig_y + c2)
+    )
+    return 1.0 - ssim_map.mean()
 
 
 def lr_for_step(
@@ -355,16 +387,23 @@ def main() -> None:
         # the coarse is provided by classifier-free guidance at sampling.
         x0_pred = model(x_t, t, coarse)
 
-        # min-SNR weighting: up-weight low-noise steps (small SNR) that a plain
-        # average would drown out, so the model learns the fine-detail regime.
-        snr = diffusion.alpha_bar.to(device)[t] / (1.0 - diffusion.alpha_bar.to(device)[t]).clamp_min(1e-8)
-        weight = torch.clamp(snr, max=1.0).reshape(-1, 1, 1, 1)  # min(1, SNR_t)
-        loss = (weight * F.mse_loss(x0_pred, target, reduction="none")).mean()
-
-        # perceptual (LPIPS-style) loss: rewards sharp texture/structure instead
-        # of the blurry pixel-mean, pulling the output off the "safe blur" plateau.
-        if perc is not None:
-            loss = loss + PERC_WEIGHT * perc((x0_pred + 1) / 2, (target + 1) / 2)
+        # --- loss --------------------------------------------------------------
+        # Standard super-resolution/restoration recipe: L1 (less blur bias than
+        # MSE) + SSIM (structure/edges) + perceptual (high-frequency texture).
+        # This rewards *committing* to sharp detail instead of the "safe blur"
+        # near the coarse. NOTE: no min-SNR weighting -- for x0-prediction the
+        # min(1, SNR) term down-weights high-noise steps and over-rewards the
+        # low-noise regime where "stay near the coarse" is cheap, which teaches
+        # timidity (distorted/blurry-but-conservative output).
+        if LOSS == "hybrid":
+            loss = L1_WEIGHT * F.l1_loss(x0_pred, target)
+            loss = loss + SSIM_WEIGHT * _ssim_loss(x0_pred, target)
+            if perc is not None and PERC_WEIGHT > 0:
+                loss = loss + PERC_WEIGHT * perc((x0_pred + 1) / 2, (target + 1) / 2)
+        else:  # legacy "mse"
+            loss = F.mse_loss(x0_pred, target)
+            if perc is not None and PERC_WEIGHT > 0:
+                loss = loss + PERC_WEIGHT * perc((x0_pred + 1) / 2, (target + 1) / 2)
 
         # per-timestep loss breakdown for diagnostics: low / mid / high noise
         loss_per = F.mse_loss(x0_pred, target, reduction="none").mean(dim=(1, 2, 3))
