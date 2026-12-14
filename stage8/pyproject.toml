@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.14"
 dependencies = [
     "fastapi>=0.167.0",
+    "gdown>=6.5.2",
     "matplotlib>=3.11.2",
     "numpy>=2.5.4",
     "pillow>=11.0.0",

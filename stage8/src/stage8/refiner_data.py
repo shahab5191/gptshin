@@ -94,7 +94,16 @@ def download_celeba(root: str = "data/celeba") -> list[str]:
     """
     from torchvision import datasets
 
-    datasets.CelebA(root=root, split="train", download=True, target_type=[])
+    try:
+        datasets.CelebA(root=root, split="train", download=True, target_type=[])
+    except RuntimeError as e:
+        msg = str(e)
+        if "gdown" in msg:
+            raise RuntimeError(
+                "CelebA is hosted on Google Drive and needs the `gdown` package to "
+                "download. Install it with `uv add gdown` (or `pip install gdown`)."
+            ) from e
+        raise
     return sorted(glob(os.path.join(root, "celeba", "img_align_celeba", "*.jpg")))
 
 
