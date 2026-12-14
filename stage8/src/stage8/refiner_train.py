@@ -88,6 +88,28 @@ LOG_EVERY = 200
 SAVE_EVERY = 5_000
 OUT_DIR = "samples"
 
+# --- environment overrides ----------------------------------------------------
+# For targeted runs (e.g. face fine-tuning) without editing these constants,
+# override via env vars. Example face fine-tune on a single GPU:
+#
+#   DATASET=celeba IMAGE_DIR=data/celeba MODEL_FILE=model_refiner_faces.pt \
+#   STEPS=40000 INIT_FROM=model_refiner.pt uv run stage8-refiner
+#
+# INIT_FROM lets you fine-tune the existing checkpoint instead of starting from
+# scratch (which is what makes a "few hours on one GPU" face prior plausible:
+# the model already knows how to denoise/sharpen, it only needs a face prior).
+import os as _os
+
+DATASET = _os.environ.get("STAGE8_DATASET", DATASET)
+IMAGE_DIR = _os.environ.get("STAGE8_IMAGE_DIR", IMAGE_DIR)
+TARGET_SIZE = int(_os.environ.get("STAGE8_TARGET_SIZE", TARGET_SIZE))
+DOWNSCALE = int(_os.environ.get("STAGE8_DOWNSCALE", DOWNSCALE))
+MODEL_FILE = _os.environ.get("STAGE8_MODEL_FILE", MODEL_FILE)
+STEPS = int(_os.environ.get("STAGE8_STEPS", STEPS))
+BATCH_SIZE = int(_os.environ.get("STAGE8_BATCH_SIZE", BATCH_SIZE))
+LR = float(_os.environ.get("STAGE8_LR", LR))
+INIT_FROM = _os.environ.get("STAGE8_INIT_FROM", "") or None
+
 # --- sampling -----------------------------------------------------------------
 STRENGTH = 1.0  # 1.0 = pure noise (full generation), <1.0 = SDEdit
 SAMPLING_STEPS = 100  # DDIM reverse steps at inference
@@ -269,7 +291,20 @@ def main() -> None:
                 ema[k].mul_(EMA_DECAY).add_(v.detach(), alpha=1.0 - EMA_DECAY)
 
     start_step = 0
-    if os.path.exists(MODEL_FILE):
+    if INIT_FROM and os.path.exists(INIT_FROM):
+        # fine-tune path: load weights (and EMA) from a base checkpoint but start
+        # the schedule/counter from 0 (fresh LR warmup + cosine decay), keeping
+        # the model's learned denoising/sharpen prior and swapping the data prior.
+        base = torch.load(INIT_FROM, map_location="cpu", weights_only=True)
+        try:
+            model.load_state_dict(base["model"])
+        except RuntimeError:
+            print(f"INIT_FROM {INIT_FROM} architecture mismatch - starting fresh")
+        else:
+            if ema is not None and "ema" in base:
+                ema = {k: v.to(device) for k, v in base["ema"].items()}
+            print(f"initialized from {INIT_FROM} (step {base.get('step')}); training from step 0")
+    elif os.path.exists(MODEL_FILE):
         ckpt = torch.load(MODEL_FILE, map_location="cpu", weights_only=True)
         try:
             model.load_state_dict(ckpt["model"])

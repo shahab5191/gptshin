@@ -53,3 +53,48 @@ between every encoder layer. The reverse diffusion loop is reimplemented in
 `analyze.run_analysis` (identical to `refiner.Diffusion.sample`) so every step
 can be captured. All analysis runs on GPU when available; you can stream every
 step live over Server-Sent Events.
+
+## Face / portrait fine-tuning (single GPU, ~a few hours)
+
+The refiner is trained on DIV2K (800 landscapes/nature images), so faces are
+*distorted by design*: a face reduced to ~10px in the 128px coarse condition
+cannot be recovered, only re-invented, and that needs a face prior. Fine-tune
+the existing checkpoint on CelebA to add one:
+
+```bash
+STAGE8_DATASET=celeba \
+STAGE8_IMAGE_DIR=data/celeba \
+STAGE8_MODEL_FILE=model_refiner_faces.pt \
+STAGE8_INIT_FROM=model_refiner.pt \
+STAGE8_STEPS=40000 \
+uv run stage8-refiner
+```
+
+What each override does:
+
+| Env var | Default | Purpose |
+|---------|---------|---------|
+| `STAGE8_DATASET` | `div2k` | `celeba` (auto-download, 200k faces) or `ffhq` (local high-res set) |
+| `STAGE8_IMAGE_DIR` | `data/div2k` | where the dataset lives |
+| `STAGE8_MODEL_FILE` | `model_refiner.pt` | write a *separate* checkpoint so you keep the general model |
+| `STAGE8_INIT_FROM` | *(none)* | fine-tune from this checkpoint instead of starting from scratch |
+| `STAGE8_STEPS` | `200000` | fewer steps for fine-tuning (a few hours on one GPU) |
+| `STAGE8_DOWNSCALE` | `4` | `2` halves the hallucination burden (256px coarse) at a detail cost |
+| `STAGE8_BATCH_SIZE` | `2` | bump toward 4 if VRAM allows (16GB GPU fits ~2 at 512px) |
+
+Then sample with the face checkpoint:
+
+```bash
+# point the sample script at the face model via MODULE_FILE is not env-wired,
+# so edit refiner_train.MODEL_FILE, or use the explorer (it always loads
+# refiner_train.MODEL_FILE).
+```
+
+### The data-vs-capacity rule of thumb
+
+The refiner is **far more data-limited than capacity-limited**. DIV2K has 800
+images (modern DiT models train on millions); scaling to tens of thousands of
+in-domain images gives a step change that a 2× parameter bump cannot. Scale
+capacity only *after* data — and prefer reducing task hardness (`DOWNSCALE` or
+SDEdit `strength`) before adding parameters.
+
