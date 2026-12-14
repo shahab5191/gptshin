@@ -76,6 +76,45 @@ def download_pets(root: str = "data/pets") -> list[str]:
     return sorted(glob(os.path.join(root, "oxford-iiit-pet", "images", "*.jpg")))
 
 
+def download_celeba(root: str = "data/celeba") -> list[str]:
+    """Download CelebA (face) dataset via torchvision.
+
+    CelebA is a 200k-image aligned-and-cropped face dataset, purpose-built for
+    face generation. Training the refiner on faces (instead of DIV2K's
+    landscapes/nature) gives the model a face prior, which is the only way to
+    stop it from hallucinating distorted faces -- a face reduced to a ~10px
+    smudge in the coarse input cannot be *recovered*, only *re-invented*, and
+    that requires the model to know what faces look like.
+
+    args:
+    - root: directory to save into
+
+    return:
+    - sorted list of image paths
+    """
+    from torchvision import datasets
+
+    datasets.CelebA(root=root, split="train", download=True, target_type=[])
+    return sorted(glob(os.path.join(root, "celeba", "img_align_celeba", "*.jpg")))
+
+
+def download_ffhq(root: str = "data/ffhq") -> list[str]:
+    """Use an FFHQ subset (1024 resized to 512) if already present on disk.
+
+    FFHQ (70k high-res face images from Flickr) is the standard face-super-
+    resolution benchmark, but the full archive is ~90 GB so it is not
+    auto-downloaded. Place `ffhq/*.png` (or .jpg) in `data/ffhq` and this will
+    just list them. Prefer `celeba` for a fully-automated download.
+
+    args:
+    - root: directory to read
+
+    return:
+    - sorted list of image paths (empty if none present)
+    """
+    return list_images(root)
+
+
 def _download(url: str, dest: str, chunk: int = 1 << 20) -> str:
     """Download a URL with a progress line, skipping if dest exists.
 

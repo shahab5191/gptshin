@@ -143,7 +143,8 @@ def _push(job: dict, event: str, data: dict | None = None):
 
 
 def _run_job(job_id: str, image_arr: np.ndarray, target_arr: np.ndarray | None,
-             strength: float, steps: int, eta: float, seed: int):
+             strength: float, steps: int, eta: float, seed: int,
+             guidance_scale: float):
     """Background thread: run analysis, stream events."""
     job = JOBS[job_id]
     try:
@@ -175,7 +176,8 @@ def _run_job(job_id: str, image_arr: np.ndarray, target_arr: np.ndarray | None,
         with torch.no_grad():
             result = run_analysis(
                 model, diffusion, coarse, target=gt, strength=strength,
-                sampling_steps=steps, eta=eta, seed=seed, record_final_forward=True,
+                sampling_steps=steps, eta=eta, seed=seed,
+                guidance_scale=guidance_scale, record_final_forward=True,
             )
 
         # emit the trajectory (downsampled if huge)
@@ -249,6 +251,7 @@ async def api_analyze(
     steps: int = Form(20),
     eta: float = Form(0.0),
     seed: int = Form(0),
+    guidance: float = Form(1.0),
 ):
     data = await file.read()
     img = Image.open(io.BytesIO(data)).convert("RGB")
@@ -266,7 +269,7 @@ async def api_analyze(
 
     threading.Thread(
         target=_run_job,
-        args=(job_id, image_arr, target_arr, strength, steps, eta, seed),
+        args=(job_id, image_arr, target_arr, strength, steps, eta, seed, guidance),
         daemon=True,
     ).start()
     return {"job_id": job_id}
@@ -360,6 +363,8 @@ a { color:var(--acc); }
     <input type="file" id="targetFile" accept="image/*">
     <label>Strength (<span id="strengthVal">1.0</span>)</label>
     <input type="range" id="strength" min="0.05" max="1.0" step="0.05" value="1.0">
+    <label>CFG guidance (<span id="guidanceVal">2.5</span>)</label>
+    <input type="range" id="guidance" min="1.0" max="5.0" step="0.1" value="2.5">
     <label>Sampling steps (<span id="stepsVal">20</span>)</label>
     <input type="range" id="steps" min="3" max="100" step="1" value="20">
     <label>Eta (DDIM→DDPM) (<span id="etaVal">0.0</span>)</label>
@@ -399,10 +404,11 @@ fetch('/api/model').then(r=>r.json()).then(m=>{
 });
 
 // sliders
-[['strength','strengthVal'],['steps','stepsVal'],['eta','etaVal']].forEach(([id,out])=>{
+[['strength','strengthVal'],['guidance','guidanceVal'],['steps','stepsVal'],['eta','etaVal']].forEach(([id,out])=>{
   $('#'+id).addEventListener('input',e=>{ $('#'+out).textContent=e.target.value; });
 });
 $('#eta').addEventListener('input',e=>{ $('#etaVal').textContent=(+e.target.value).toFixed(1); });
+$('#guidance').addEventListener('input',e=>{ $('#guidanceVal').textContent=(+e.target.value).toFixed(1); });
 
 // tabs
 document.querySelectorAll('.tab').forEach(t=>{
@@ -460,6 +466,7 @@ function runAnalysis(){
   const fd = new FormData(); fd.append('file', f);
   if($('#targetFile').files[0]) fd.append('target', $('#targetFile').files[0]);
   fd.append('strength', $('#strength').value);
+  fd.append('guidance', $('#guidance').value);
   fd.append('steps', $('#steps').value);
   fd.append('eta', $('#eta').value);
   fd.append('seed', $('#seed').value);

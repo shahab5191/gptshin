@@ -30,8 +30,10 @@ from stage8.refiner import Diffusion, DiT
 from stage8.lpips import PerceptualLoss
 from stage8.refiner_data import (
     RefinerDataset,
+    download_celeba,
     download_coco,
     download_div2k,
+    download_ffhq,
     download_pets,
     download_small,
     list_images,
@@ -41,7 +43,11 @@ from stage8.refiner_data import (
 # DIV2K: 800 images at 2K resolution, purpose-built for super-resolution, so the
 # "sharp target" contains genuine high-frequency detail (COCO is mostly ~640px,
 # which caps how much crisp detail the refiner can learn to generate).
-DATASET = "div2k"  # "coco" | "div2k" | "pets" | "small" | "folder"
+#
+# For faces: switch DATASET to "celeba" (or "ffhq"), which trains the refiner on
+# a face prior. A face reduced to ~10px in the coarse (128px) input cannot be
+# *recovered*, only *re-invented*, and that requires the model to know faces.
+DATASET = "div2k"  # "coco" | "div2k" | "pets" | "celeba" | "ffhq" | "small" | "folder"
 IMAGE_DIR = "data/div2k"
 TARGET_SIZE = 512  # refiner output resolution
 VAL_IDX = 0
@@ -86,11 +92,12 @@ OUT_DIR = "samples"
 STRENGTH = 1.0  # 1.0 = pure noise (full generation), <1.0 = SDEdit
 SAMPLING_STEPS = 100  # DDIM reverse steps at inference
 ETA = 0.0  # 0 = deterministic DDIM, 1 = DDPM (adds noise each step)
-GUIDANCE_SCALE = 1.0  # classifier-free guidance (only meaningful if COND_DROPOUT > 0)
+GUIDANCE_SCALE = 2.5  # classifier-free guidance (only meaningful if COND_DROPOUT > 0)
 # NOTE: 1.0 = off. CFG amplifies the unconditional branch, which is barely
-# trained until the model is well-converged, so keep it off (1.0) during early
-# training and raise it (2-3) only once the base model is strong. At 30k steps
-# of a 215M model, guidance=3 actively degraded output vs guidance=1.
+# trained until the model is well-converged. At 200k steps the model is fully
+# converged AND the unconditional branch is trained (COND_DROPOUT=0.1), so a
+# scale of ~2.5 is now beneficial: it anchors the output to the coarse guide and
+# reduces invented-but-wrong detail (e.g. hallucinated faces/textures).
 EMA_DECAY = 0.999  # exponential-moving-average of weights for sampling (reduces grain)
 
 # --- perceptual loss ----------------------------------------------------------
@@ -158,6 +165,11 @@ def load_paths(dataset: str, image_dir: str) -> list[str]:
     if dataset == "pets":
         paths = list_images(image_dir)
         return paths if paths else download_pets(image_dir)
+    if dataset == "celeba":
+        paths = list_images(image_dir)
+        return paths if paths else download_celeba(image_dir)
+    if dataset == "ffhq":
+        return download_ffhq(image_dir)
     if dataset == "div2k":
         return download_div2k(image_dir)
     if dataset == "coco":

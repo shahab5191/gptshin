@@ -206,17 +206,22 @@ def run_analysis(
     sampling_steps: int = 20,
     eta: float = 0.0,
     seed: int = 0,
+    guidance_scale: float = 1.0,
     record_final_forward: bool = True,
 ) -> AnalysisResult:
     """Run the full denoising trajectory, recording every step.
 
     On the *last* denoising step the model runs with `record_forward` so
     attention maps / token features / t-embed get captured for visualization.
+    `guidance_scale > 1` enables classifier-free guidance (requires the model
+    to have been trained with conditioning dropout).
     """
     device = coarse.device
     B = coarse.shape[0]
     T = diffusion.timesteps
     alpha_bar = diffusion.alpha_bar.to(device)
+    use_cfg = guidance_scale > 1.0
+    zero_coarse = torch.zeros_like(coarse)
 
     g = torch.Generator(device=device).manual_seed(seed) if seed is not None else None
 
@@ -243,11 +248,24 @@ def run_analysis(
         s = times[i + 1].item()
         t_t = torch.full((B,), t, device=device, dtype=torch.long)
 
-        is_last = (i == len(times) - 2) and record_final_forward
-        if is_last:
-            x0_pred = model.record_forward(x, t_t, coarse)
+        if use_cfg:
+            # classifier-free guidance: run conditional and unconditional, push
+            # the prediction toward the conditional answer. Instrument the
+            # conditional branch (with the real coarse) so attention maps are
+            # meaningful.
+            is_last = (i == len(times) - 2) and record_final_forward
+            if is_last:
+                x0_cond = model.record_forward(x, t_t, coarse)
+            else:
+                x0_cond = model(x, t_t, coarse)
+            x0_uncond = model(x, t_t, zero_coarse)
+            x0_pred = x0_uncond + guidance_scale * (x0_cond - x0_uncond)
         else:
-            x0_pred = model(x, t_t, coarse)
+            is_last = (i == len(times) - 2) and record_final_forward
+            if is_last:
+                x0_pred = model.record_forward(x, t_t, coarse)
+            else:
+                x0_pred = model(x, t_t, coarse)
 
         abar_t = alpha_bar[t]
         abar_s = alpha_bar[s]
