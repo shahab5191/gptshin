@@ -1,0 +1,22 @@
+# EIGRN-specific ignores (the repo root .gitignore already ignores .venv/, *.py[cod]).
+
+# Large generated/training artifacts — NOT committed:
+#   - the encoded FineWeb-Edu token stream (fwe_bpe_train.bin is ~21 GB)
+#   - downloaded parquet shards
+#   - val stream
+#   - training checkpoints
+#   - benchmark output
+fwe_bpe_train.bin
+fwe_bpe_val.bin
+fineweb_edu/
+fwe_bpe/
+checkpoints/
+*.pt
+results.json
+results.md
+
+# The tokenizer is a small source asset needed to run — force-include it even
+# though the repo-root `.gitignore` has an unanchored `data/` pattern.
+!data/
+data/*
+!data/bpe_fwe.json
