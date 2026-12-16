@@ -80,9 +80,11 @@ CFGS = {
 
 # Per-model micro-batch, chosen to keep peak VRAM < 12 GB while maximizing GPU
 # utilization.  grad_accum = 65536 / (micro * block) so tokens/step stays 65536.
-# (mamba2 at d=1024 is the most memory-hungry; it can't fit micro 8.)
+# EIGRN + mamba are latency-bound (recurrence), so they benefit from higher
+# micro-batch.  The transformer is already compute-bound at small batch (SDPA
+# matmuls saturate the GPU), so it gains little from a bigger micro-batch.
 MICRO_BATCH = {
-    "m0_transformer": 8,
+    "m0_transformer": 4,
     "m1_mamba2": 4,
     "m2_eigrn_full": 8,
     "m3_eigrn_no_mem": 8,
