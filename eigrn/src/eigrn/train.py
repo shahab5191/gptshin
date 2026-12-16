@@ -265,7 +265,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"[eigrn-train] resumed from {args.resume} at step {start_step}")
 
     os.makedirs(args.save_dir, exist_ok=True)
-    micro = max(1, args.batch_size // args.grad_accum)
+    # --batch-size is the MICRO-batch (per forward/backward); --grad-accum is the
+    # number of accumulation steps, so effective batch = batch_size * grad_accum.
+    micro = args.batch_size
 
     model.train()
     t0 = time.time()
