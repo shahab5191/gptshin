@@ -196,13 +196,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         block = getattr(args, "block_size", 1024)
         micro = MICRO_BATCH.get(kind, 8)
         grad_accum = max(1, 65536 // (micro * block))  # keep 65,536 tokens/step
+        # warmup as a FIXED token budget (~2M tokens ≈ 32 steps) so the LR
+        # schedule is correct whether we run 5k steps (quick probe) or 50k
+        # steps (~3.3B tokens, Chinchilla-scale). Not a fraction of steps.
+        tokens_per_step = micro * block * grad_accum
+        warmup_steps = max(1, (2_000_000 // tokens_per_step))
         m = hc.train_model(model, kind, train_data, val_data, tokenizer, device,
                            argparse.Namespace(
                                block_size=block,
                                micro_batch=micro,
                                grad_accum=grad_accum,
                                steps=args.steps, lr=3e-4, weight_decay=0.01,
-                               warmup=int(args.steps*0.1), min_lr_ratio=0.1,
+                               warmup=warmup_steps, min_lr_ratio=0.1,
                                log_every=min(250, max(1, args.steps)),
                                save_every=1000, aux_weight=0.0),
                            args.out)
