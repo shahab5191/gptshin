@@ -150,17 +150,27 @@ def train_model(model, kind, data, val_data, tokenizer, device, args, log_root):
     lr = args.lr
     warmup = args.warmup
 
-    optimizer = make_optimizer(model, lr, args.weight_decay)
     os.makedirs(log_root, exist_ok=True)
+    ckpt_path = os.path.join(log_root, f"{kind}_state.pt")
     metrics_path = os.path.join(log_root, f"{kind}_metrics.jsonl")
-    mf = open(metrics_path, "w")
+
+    optimizer = make_optimizer(model, lr, args.weight_decay)
+    start_step = 0
+    if os.path.exists(ckpt_path):
+        sd = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+        model.load_state_dict(sd["model"])
+        optimizer.load_state_dict(sd["optimizer"])
+        start_step = sd["step"]
+        print(f"  (resumed {kind} from step {start_step})", flush=True)
+
+    mf = open(metrics_path, "a")
 
     model.train()
     step_time = 0.0
     win_nats = 0.0      # summed CE nats over the logging window
     win_bytes = 0       # decoded bytes
     win_tokens = 0      # target tokens (for a correct mean loss)
-    for step in range(total_steps):
+    for step in range(start_step, total_steps):
         lri = lr_for_step(step, lr, warmup, total_steps, args.min_lr_ratio)
         for g in optimizer.param_groups:
             g["lr"] = lri
@@ -203,10 +213,19 @@ def train_model(model, kind, data, val_data, tokenizer, device, args, log_root):
             win_bytes = 0
             win_tokens = 0
 
+        save_every = getattr(args, "save_every", 1000)
+        if (step + 1) % save_every == 0:
+            torch.save({"model": model.state_dict(),
+                        "optimizer": optimizer.state_dict(),
+                        "step": step + 1}, ckpt_path)
+            print(f"  (checkpointed {kind} at step {step+1})", flush=True)
+
     mf.close()
     # final val bpb
     model.eval()
     vloss, vbpb = evaluate_bpb(model, val_data, block, device, byte_len)
+    if os.path.exists(ckpt_path):
+        os.remove(ckpt_path)  # completed: drop the intermediate state
     return {"kind": kind, "final_train_bpb": None, "val_loss": vloss, "val_bpb": vbpb}
 
 

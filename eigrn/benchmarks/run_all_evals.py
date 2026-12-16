@@ -68,7 +68,7 @@ def build_model(kind: str, vocab_size: int, cfg: dict) -> nn.Module:
 # --------------------------------------------------------------------------- #
 # Config table
 # --------------------------------------------------------------------------- #
-MODEL_KINDS = ["m0_transformer", "m1_mamba2", "m2_eigrn_full", "m3_eigrn_no_mem", "m4_eigrn_dense"]
+MODEL_KINDS = ["m2_eigrn_full", "m3_eigrn_no_mem", "m4_eigrn_dense", "m0_transformer", "m1_mamba2"]
 
 CFGS = {
     "m0_transformer": dict(d_model=1024, n_layers=8, n_heads=16),
@@ -188,7 +188,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                                grad_accum=getattr(args, "grad_accum", 32),
                                steps=args.steps, lr=3e-4, weight_decay=0.01,
                                warmup=int(args.steps*0.1), min_lr_ratio=0.1,
-                               log_every=min(250, max(1, args.steps)), aux_weight=0.0),
+                               log_every=min(250, max(1, args.steps)),
+                               save_every=1000, aux_weight=0.0),
                            args.out)
         m["params"] = gate_report[kind]["nonembed_params"]
         results[kind] = m

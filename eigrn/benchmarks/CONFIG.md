@@ -27,3 +27,33 @@ equal ~135M (target 14 layers; adjust to match M0 within ±1M).
 ## Agreement — read before running:
 The config table above is DERIVED, not user-specified. It supersedes the earlier
 "~135M" note in the guide, pinning exact widths/depths so all 5 match.
+
+---
+
+## 300M comparison (deferred — run after the 135M pass)
+
+Target: ~300M **non-embedding** params, matching the user's full EIGRN arch.
+
+**User's full architecture (the anchor):**
+`d_model=1024, G=64, L=19, vocab=16384` → **300.72M total / ~283.9M non-embed**.
+This is what `EIGRNConfig()` produces by default (the model trained earlier).
+
+**Baselines to match (~300M non-embedding):**
+
+| Model | d_model | layers | extra | non-embed params |
+|---|---|---|---|---|
+| M0_transformer | 1024 | 18 | heads=16, RoPE, SDPA | ~300M (tune L=17–19) |
+| M1_mamba2 | 1024 | 46 | d_state=16, d_inner=2048 | ~300M (tune L) |
+| M2_eigrn_full | 1024 | 19 | G=64, d_k=64, N=128, top_r=4 | 283.9M (user's exact arch) |
+| M3_eigrn_no_mem | 1024 | 19 | use_memory=False | 283.9M |
+| M4_eigrn_dense | 1024 | 19 | use_memory=False, dense=True | 283.9M |
+
+Note: the 3 EIGRN variants at the user's 300M config are ~283.9M non-embed;
+to match the transformer/mamba to them exactly, tune the transformer/mamba
+layer count so all 5 land within ±2M of ~284M non-embed (rather than 300M),
+or bump all baselines to 300M and accept the ~16M spread. Decision deferred
+to the 300M experiment.
+
+`run_all_evals.py` gains a `CFGS_300M` dict then; the runner already takes a
+`--models` flag and reads `CFGS`, so adding the 300M variants is a config swap,
+not a code change.
