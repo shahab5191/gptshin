@@ -205,9 +205,17 @@ def train_model(model, kind, data, val_data, tokenizer, device, args, log_root):
                    "tokens": (step + 1) * micro * block * accum,
                    "sparsity": (float(sp) if sp is not None else None),
                    "tok_s": (micro * block * accum * args.log_every) / max(step_time, 1e-6)}
+            # periodic val bpb (memorization check: train-vs-val gap)
+            val_bpb = None
+            if val_data is not None:
+                # small eval budget (~8 windows) so it doesn't slow training much
+                _, val_bpb = evaluate_bpb(model, val_data, block, device, byte_len,
+                                          max_windows=8)
+                row["val_bpb"] = val_bpb
             mf.write(json.dumps(row) + "\n"); mf.flush()
+            vs = f" val_bpb {val_bpb:.4f}" if val_bpb is not None else ""
             print(f"[{kind}] step {step+1}/{total_steps} loss {mean_loss:.4f} "
-                  f"bpb {bpb:.4f} tok/s {row['tok_s']:,.0f}", flush=True)
+                  f"bpb {bpb:.4f}{vs} tok/s {row['tok_s']:,.0f}", flush=True)
             step_time = 0.0
             win_nats = 0.0
             win_bytes = 0
