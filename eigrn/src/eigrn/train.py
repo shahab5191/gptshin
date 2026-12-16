@@ -17,18 +17,21 @@ tokenize with the EIGRN tokenizer, or (b) re-save your corpus with
 ``eigrn.tokenizer``.  The script detects the mismatch via a ``--vocab-size``
 guard and refuses to train on ids >= vocab_size.
 
-Example (300M model, bf16, 1× 16 GB GPU — micro-batch 2, effective batch 64):
+Example (300M model, bf16, 1× 16 GB GPU — micro-batch 6, effective batch ~66):
 
+    uv run eigrn-train
+
+    # equivalently, with explicit flags:
     uv run python -m eigrn.train \
         --data data/fwe_bpe_train.bin \
         --val  data/fwe_bpe_val.bin \
-        --batch-size 2 --block-size 1024 --grad-accum 32 \
+        --batch-size 6 --block-size 1024 --grad-accum 11 \
         --lr 3e-4 --steps 100000 --warmup 2000 \
-        --save-dir checkpoints --log-every 500
+        --save-dir checkpoints --log-every 100
 
-The defaults are sized to fit a 16 GB GPU (``--batch-size 2`` x ``--block-size 1024``
-micro-batch; ``--block-size 2048`` OOMs during the backward pass).  Raise
-``--grad-accum`` to keep a larger effective batch without growing peak memory.
+The defaults (``--batch-size 6`` x ``--block-size 1024``) peak ~12.5 GB and give
+~16k tok/s.  For longer context use ``--block-size 2048 --grad-checkpoint``
+(which frees ~2.7 GB of FFN activations in exchange for ~7% slower steps).
 """
 
 from __future__ import annotations
@@ -180,11 +183,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                         "(default: data/fwe_bpe_train.bin, the FineWeb-Edu stream)")
     p.add_argument("--val", default="data/fwe_bpe_val.bin",
                    help="val corpus (same format); empty = no val")
-    p.add_argument("--batch-size", type=int, default=2,
-                   help="micro-batch (keep low to fit 16 GB VRAM)")
+    p.add_argument("--batch-size", type=int, default=6,
+                   help="micro-batch (6 x 1024 peaks ~12.5 GB; raise with --grad-checkpoint)")
     p.add_argument("--block-size", type=int, default=1024,
-                   help="context length per example (1024 fits 16 GB VRAM; 2048 OOMs)")
-    p.add_argument("--grad-accum", type=int, default=32,
+                   help="context length per example (1024 fits 16 GB VRAM; 2048 needs --grad-checkpoint)")
+    p.add_argument("--grad-accum", type=int, default=11,
                    help="gradient accumulation steps (effective batch = batch-size x grad-accum)")
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--weight-decay", type=float, default=0.01)
@@ -201,6 +204,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                    help="weight on the (sparse + key_align) aux losses")
     p.add_argument("--compile", action="store_true",
                    help="torch.compile the model (fullgraph) for ~1.5-2x throughput")
+    p.add_argument("--grad-checkpoint", action="store_true",
+                   help="gradient-checkpoint the FFN to free VRAM (allows larger batch)")
     p.add_argument("--model", default="",
                    help="optional JSON path with EIGRNConfig overrides "
                         "(e.g. {\"n_layers\": 19, \"d_model\": 1024})")
@@ -214,6 +219,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.model:
         with open(args.model) as f:
             cfg_kwargs.update(json.load(f))
+    if args.grad_checkpoint:
+        cfg_kwargs["grad_checkpointing"] = True
     cfg = EIGRNConfig(**cfg_kwargs)
     model = EIGRN(cfg).to(device)
     if args.compile:

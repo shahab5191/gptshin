@@ -63,6 +63,7 @@ from typing import Dict, List, Optional, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint as _checkpoint
 
 from eigrn.layers.episodic_memory import (
     CircuitController,
@@ -105,6 +106,7 @@ class EIGRNConfig:
     n_layers: int = 19
     chunk_size: int = 256
     use_fused_scan: bool = True  # use the Triton fused_scan kernel for the recurrence
+    grad_checkpointing: bool = False  # recompute FFN activations to save VRAM
     rho_target: float = 0.25
     lambda_sparse: float = 0.1
     lambda_aux: float = 0.05
@@ -221,6 +223,7 @@ class EIGRNBlock(nn.Module):
         D, G, d_k = cfg.d_model, cfg.g_blocks, cfg.d_k
         self.chunk_size = cfg.chunk_size
         self.use_fused_scan = cfg.use_fused_scan
+        self.grad_checkpointing = cfg.grad_checkpointing
         self.d_model = D
         self.d_k = d_k
 
@@ -374,7 +377,12 @@ class EIGRNBlock(nn.Module):
 
         # Residual + FFN.
         y = x + y
-        y = y + self._ffn(self.norm2(y))
+        if self.grad_checkpointing and self.training:
+            # Recompute the FFN's activations during backward instead of storing
+            # them, freeing the ~3x (1024->4096->1024) intermediate activations.
+            y = y + _checkpoint(self._ffn, self.norm2(y), use_reentrant=False)
+        else:
+            y = y + self._ffn(self.norm2(y))
         return y, h, mem, stats
 
 
