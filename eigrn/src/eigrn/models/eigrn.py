@@ -107,6 +107,8 @@ class EIGRNConfig:
     chunk_size: int = 256
     use_fused_scan: bool = True  # use the Triton fused_scan kernel for the recurrence
     grad_checkpointing: bool = False  # recompute FFN activations to save VRAM
+    use_memory: bool = True  # False -> ablate the episodic index (recurrence only)
+    dense: bool = False  # True -> routing mask forced to all-ones (no sparsity; M4 baseline only)
     rho_target: float = 0.25
     lambda_sparse: float = 0.1
     lambda_aux: float = 0.05
@@ -224,6 +226,8 @@ class EIGRNBlock(nn.Module):
         self.chunk_size = cfg.chunk_size
         self.use_fused_scan = cfg.use_fused_scan
         self.grad_checkpointing = cfg.grad_checkpointing
+        self.use_memory = cfg.use_memory
+        self.dense = cfg.dense
         self.d_model = D
         self.d_k = d_k
 
@@ -327,15 +331,31 @@ class EIGRNBlock(nn.Module):
             beta_s = beta[:, c0:c1]
 
             # ---- episodic read ----------------------------------------- #
-            logits_s = self.memory._read_raw(Q_s, mem)      # (B,Cs,N)
-            W_s, P_mem_s = self.memory.read_chunk(Q_s, mem)  # (B,Cs,N)/(B,Cs,G)
-            surprise_s = self.memory.surprise(logits_s)     # (B,Cs)
-            keys_read = mem.keys                            # (B,N,d_k) pre-update
+            if self.use_memory:
+                logits_s = self.memory._read_raw(Q_s, mem)      # (B,Cs,N)
+                W_s, P_mem_s = self.memory.read_chunk(Q_s, mem)  # (B,Cs,N)/(B,Cs,G)
+                surprise_s = self.memory.surprise(logits_s)     # (B,Cs)
+                keys_read = mem.keys                            # (B,N,d_k) pre-update
+            else:
+                # M3/M4 ablation: no episodic index.  P_mem is identically zero
+                # (empty memory), so the gate reduces to token-driven routing.
+                logits_s = None
+                W_s = None
+                P_mem_s = torch.zeros_like(Pt_s)                # (B,Cs,G)
+                surprise_s = torch.ones(Pt_s.shape[0], Pt_s.shape[1], device=Pt_s.device)
+                keys_read = None
 
             # ---- gate fusion & STE routing ----------------------------- #
             # Soft blended probability (spec §3.2): beta weights token vs memory.
             P_s = beta_s * Pt_s + (1.0 - beta_s) * P_mem_s          # (B,Cs,G)
-            m_eff_s, m_tilde_s = self.controller(P_s)  # hard mask 1[P_s>tau] + D-mask
+            if self.dense:
+                # M4 "dense" baseline: routing mask forced to all-ones (no
+                # sparsity).  Keeps params for parameter-matching; disables the
+                # gate's sparsity effect.
+                m_tilde_s = torch.ones_like(U_s)
+                m_eff_s = torch.ones_like(P_s)
+            else:
+                m_eff_s, m_tilde_s = self.controller(P_s)  # hard mask 1[P_s>tau] + D-mask
 
             # ---- masked recurrence (chunkwise dual form) --------------- #
             U_tilde_s = U_s * m_tilde_s                     # (B,Cs,D)
@@ -345,9 +365,13 @@ class EIGRNBlock(nn.Module):
             h = H_s[:, -1]                                  # (B,D) carry
 
             # ---- key alignment (pre-update matched key) ---------------- #
-            K_matched = torch.einsum("bcn,bnd->bcd", W_s, keys_read)  # (B,Cs,d_k)
-            cos_s = _cosine(Q_s, K_matched)                 # (B,Cs)
-            conf_s = (1.0 - surprise_s)                     # (B,Cs)
+            if self.use_memory:
+                K_matched = torch.einsum("bcn,bnd->bcd", W_s, keys_read)  # (B,Cs,d_k)
+                cos_s = _cosine(Q_s, K_matched)                 # (B,Cs)
+                conf_s = (1.0 - surprise_s)                     # (B,Cs)
+            else:
+                cos_s = torch.zeros(Pt_s.shape[0], Pt_s.shape[1], device=Pt_s.device)
+                conf_s = torch.zeros_like(cos_s)
 
             # ---- episodic write (detach carried state) ----------------- #
             # Store the *soft blended* routing probability ``P_s`` rather than
@@ -358,8 +382,9 @@ class EIGRNBlock(nn.Module):
             # token-driven circuit probability from the very first token, so
             # the bank accumulates a meaningful, retrievable routing signature
             # immediately (spec §3.4 "novelty insertion ... (k_{t*}, m_{t*})").
-            mem = self.memory.update_chunk(K_s, P_s, W_s, surprise_s, mem)
-            mem = mem.detach()
+            if self.use_memory:
+                mem = self.memory.update_chunk(K_s, P_s, W_s, surprise_s, mem)
+                mem = mem.detach()
 
             H_parts.append(H_s)
             p_soft_parts.append(P_s)

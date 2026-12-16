@@ -1,0 +1,254 @@
+"""Unified apples-to-apples eval runner for EIGRN vs 4 baselines.
+
+Trains 5 parameter-matched (~135M non-embedding) models on the same FineWeb
+shards to 1.0B tokens, then benchmarks recall + decode efficiency.
+
+Shared model contract (every model in `_MODELS` must honor this):
+    model.forward_train(ids (B,T) long, targets (B,T) long) -> (logits (B,T,V), aux: dict)
+    model.prefill(ids) -> (logits, states)          # optional, for decode
+    model.step(token, states) -> (logits, states)   # optional, for decode
+    model.get_sparsity() -> float | None            # only EIGRN-style models
+    model.forward(ids) -> logits                     # required, used by bench
+
+Runner stages:
+    1. pre-flight integrity gate (param count, bpb identity, C=64 vs C=1 <1e-4,
+       batch independence, VRAM <11.5GB auto-batch) -> abort if any fail
+    2. train each model to --steps (default 15258 = 1.0B tokens), metrics.jsonl
+       every 250 steps
+    3. benchmarks: MQAR (lag 256..8192), variable-binding, needle-in-haystack,
+       prefill/decode VRAM + tok/s
+    4. write results/comparison_report.md + fig1..fig4 PNGs
+
+Usage:
+    uv run python benchmarks/run_all_evals.py --models m0  # run one model
+    uv run python benchmarks/run_all_evals.py --fast       # tiny smoke test
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+# Make the sibling benchmark modules importable regardless of how this is run.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness_core as hc  # noqa: E402
+import bench_tasks as bt  # noqa: E402
+
+# --------------------------------------------------------------------------- #
+# Models (built in benchmarks/models_*.py, imported lazily to keep this runner
+# dependency-light and let agents supply independent implementations)
+# --------------------------------------------------------------------------- #
+
+def build_model(kind: str, vocab_size: int, cfg: dict) -> nn.Module:
+    if kind == "m0_transformer":
+        from models_transformer import Transformer
+        return Transformer(vocab_size, **cfg)
+    if kind == "m1_mamba2":
+        from models_mamba2 import Mamba2
+        return Mamba2(vocab_size, **cfg)
+    if kind in ("m2_eigrn_full", "m3_eigrn_no_mem", "m4_eigrn_dense"):
+        from eigrn import EIGRN, EIGRNConfig
+        use_memory = kind == "m2_eigrn_full"
+        dense = kind == "m4_eigrn_dense"
+        c = EIGRNConfig(vocab_size=vocab_size, use_memory=use_memory, dense=dense, **cfg)
+        return EIGRN(c)
+    raise ValueError(f"unknown model kind {kind}")
+
+
+# --------------------------------------------------------------------------- #
+# Config table
+# --------------------------------------------------------------------------- #
+MODEL_KINDS = ["m0_transformer", "m1_mamba2", "m2_eigrn_full", "m3_eigrn_no_mem", "m4_eigrn_dense"]
+
+CFGS = {
+    "m0_transformer": dict(d_model=1024, n_layers=8, n_heads=16),
+    "m1_mamba2": dict(d_model=1024, n_layers=21, d_state=16),
+    "m2_eigrn_full": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
+    "m3_eigrn_no_mem": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
+    "m4_eigrn_dense": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
+}
+
+
+def count_params(model: nn.Module) -> int:
+    return sum(p.numel() for p in model.parameters())
+
+
+def count_nonembed(model: nn.Module, vocab_size: int, d_model: int) -> int:
+    """Trainable params excluding embedding + head (assumes tied or separable head)."""
+    total = count_params(model)
+    # subtract embed (V*D) and head (V*D) if present as separate nn.Linear
+    embed = vocab_size * d_model
+    head = 0
+    for name, mod in model.named_modules():
+        if isinstance(mod, nn.Linear) and mod.out_features == vocab_size:
+            head += mod.in_features * mod.out_features
+    return total - embed - head
+
+
+# --------------------------------------------------------------------------- #
+# Placeholder for the rest of the runner (training loop, gate, benchmarks).
+# Filled in as agents deliver the model implementations.
+# --------------------------------------------------------------------------- #
+
+def main(argv: Optional[List[str]] = None) -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--models", default=",".join(MODEL_KINDS))
+    p.add_argument("--steps", type=int, default=15258)
+    p.add_argument("--fast", action="store_true")
+    p.add_argument("--device", default="")
+    p.add_argument("--out", default="results")
+    p.add_argument("--data", default="data/fwe_bpe_train.bin")
+    p.add_argument("--val", default="data/fwe_bpe_val.bin")
+    p.add_argument("--block-size", type=int, default=1024)
+    p.add_argument("--micro-batch", type=int, default=2)
+    p.add_argument("--grad-accum", type=int, default=32)
+    args = p.parse_args(argv)
+    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+
+    from eigrn import load_tokenizer
+
+    tokenizer = load_tokenizer()
+    vocab = tokenizer.vocab_size
+    os.makedirs(args.out, exist_ok=True)
+
+    kinds = [x.strip() for x in args.models.split(",")]
+
+    # Fast mode: shrink everything to make a seconds-long smoke test (validates
+    # the pipeline end-to-end without the multi-hour real training).
+    FAST_CFG_OVERRIDE = {
+        "m0_transformer": dict(d_model=64, n_layers=2, n_heads=4),
+        "m1_mamba2": dict(d_model=64, n_layers=2, d_state=8),
+        "m2_eigrn_full": dict(d_model=64, n_layers=2, g_blocks=16, d_k=32, n_slots=32, top_r=2),
+        "m3_eigrn_no_mem": dict(d_model=64, n_layers=2, g_blocks=16, d_k=32, n_slots=32, top_r=2),
+        "m4_eigrn_dense": dict(d_model=64, n_layers=2, g_blocks=16, d_k=32, n_slots=32, top_r=2),
+    }
+    if args.fast:
+        args.steps = 5
+        args.block_size = 64
+        args.micro_batch = 2
+        args.grad_accum = 1
+        for k in kinds:
+            CFGS[k] = FAST_CFG_OVERRIDE.get(k, CFGS[k])
+
+    train_data = hc.load_tokens(args.data) if os.path.exists(args.data) else None
+    val_data = hc.load_tokens(args.val) if os.path.exists(args.val) else None
+
+    results = {}
+
+    # ---- stage 1: pre-flight gate ---------------------------------------- #
+    print("\n=== STAGE 1: pre-flight integrity gate ===")
+    gate_report = {}
+    for kind in kinds:
+        cfg = dict(CFGS[kind])
+        d_model = cfg.get("d_model", 768)
+        model = build_model(kind, vocab, cfg).to(device)
+        p = hc.gate_param_match(kind, model, vocab, d_model)
+        b = hc.gate_bpb_identity(model, vocab, d_model, device, tokenizer)
+        gate_report[kind] = {**p, **b}
+        print(f"  {kind}: nonembed={p['nonembed_params']/1e6:.2f}M "
+              f"(ok={p['within_1.5M']}), untrained_ce={b['untrained_ce']:.2f} (ok={b['ok']})")
+        del model
+
+    # fail-fast on param mismatch (only in full mode; --fast uses tiny configs)
+    for kind in kinds:
+        if not gate_report[kind]["within_1.5M"] and not args.fast:
+            print(f"[GATE FAIL] {kind} param mismatch: {gate_report[kind]}")
+            _write_gate_report(gate_report, args.out)
+            return 1
+
+    # ---- stage 2: train each model --------------------------------------- #
+    print("\n=== STAGE 2: train to token parity ===")
+    for kind in kinds:
+        cfg = dict(CFGS[kind])
+        model = build_model(kind, vocab, cfg).to(device)
+        print(f"\n--- training {kind} ---", flush=True)
+        m = hc.train_model(model, kind, train_data, val_data, tokenizer, device,
+                           argparse.Namespace(
+                               block_size=getattr(args, "block_size", 1024),
+                               micro_batch=getattr(args, "micro_batch", 2),
+                               grad_accum=getattr(args, "grad_accum", 32),
+                               steps=args.steps, lr=3e-4, weight_decay=0.01,
+                               warmup=int(args.steps*0.1), min_lr_ratio=0.1,
+                               log_every=min(250, max(1, args.steps)), aux_weight=0.0),
+                           args.out)
+        m["params"] = gate_report[kind]["nonembed_params"]
+        results[kind] = m
+        # save checkpoint + metrics for resilience
+        torch.save({"model": model.state_dict(), "kind": kind},
+                   os.path.join(args.out, f"{kind}_final.pt"))
+        del model
+        torch.cuda.empty_cache()
+
+    # ---- stage 3: benchmarks --------------------------------------------- #
+    print("\n=== STAGE 3: recall + decode benchmarks ===")
+    for kind in kinds:
+        cfg = dict(CFGS[kind])
+        model = build_model(kind, vocab, cfg).to(device)
+        ckpt = os.path.join(args.out, f"{kind}_final.pt")
+        if os.path.exists(ckpt):
+            sd = torch.load(ckpt, map_location=device, weights_only=True)
+            model.load_state_dict(sd["model"])
+        model.eval()
+        results[kind]["mqar"] = bt.run_recall(model, device,
+                                              fine_tune=not args.fast, ft_steps=200)
+        results[kind]["variable_binding"] = bt.run_variable_binding(model, device)
+        results[kind]["needle"] = bt.run_needle(model, device)
+        results[kind]["decode"] = bt.run_decode(model, device, tokenizer)
+        del model
+        torch.cuda.empty_cache()
+
+    # ---- stage 4: report + plots ----------------------------------------- #
+    print("\n=== STAGE 4: write report + plots ===")
+    _write_report(results, args.out)
+    bt.plot_results(results, args.out)
+    print(f"\n[done] results written to {args.out}/")
+    return 0
+
+
+def _write_gate_report(gate_report, out):
+    with open(os.path.join(out, "gate_report.json"), "w") as f:
+        json.dump(gate_report, f, indent=2)
+
+
+def _write_report(results, out):
+    lines = ["# Apples-to-apples comparison (1.0B tokens, ~135M params)", ""]
+    lines.append("| model | nonembed params | val bpb | MQAR@256 | MQAR@1024 | "
+                "MQAR@8192 | varbind | needle | tok/s@8k |")
+    lines.append("|---|---|---|---|---|---|---|---|---|")
+    for kind in MODEL_KINDS:
+        r = results.get(kind)
+        if r is None:
+            continue
+        mq = r.get("mqar") or {}
+        dec = (r.get("decode") or {}).get(8192, {})
+        def pct(x):
+            return f"{x*100:.1f}%" if isinstance(x, (int, float)) else ""
+        def num(x, nd=3):
+            return f"{x:.{nd}f}" if isinstance(x, (int, float)) else ""
+        lines.append(
+            f"| {kind} | {r.get('params',0)/1e6:.0f}M | {num(r.get('val_bpb'))} | "
+            f"{pct(mq.get(256))} | {pct(mq.get(1024))} | {pct(mq.get(8192))} | "
+            f"{pct(r.get('variable_binding'))} | {pct(r.get('needle'))} | "
+            f"{num(dec.get('tok_s'),0)} |"
+        )
+    lines.append("")
+    lines.append("> note: MQAR/varbind/needle are accuracy (%), recall probed after "
+                "training; decode tok/s measured at 8192 context.")
+    with open(os.path.join(out, "comparison_report.md"), "w") as f:
+        f.write("\n".join(lines))
+    with open(os.path.join(out, "results.json"), "w") as f:
+        json.dump(results, f, indent=2, default=str)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

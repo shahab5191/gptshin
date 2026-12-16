@@ -12,6 +12,7 @@ fineweb_edu/
 fwe_bpe/
 checkpoints/
 *.pt
+results/
 results.json
 results.md
 

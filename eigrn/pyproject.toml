@@ -5,6 +5,7 @@ description = "Episodic-Indexed Gated Recurrent Network (EIGRN)"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "matplotlib>=3.11.2",
     "numpy>=2.5.4",
     "pyarrow>=19.0.0",
     "torch>=2.15.0",
