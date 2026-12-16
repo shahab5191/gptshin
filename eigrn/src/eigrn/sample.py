@@ -98,8 +98,22 @@ def main(argv: Optional[list[str]] = None) -> int:
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     cfg = ckpt.get("cfg")
     if cfg is None:
-        # fall back to default 300M config (vocab from tokenizer)
-        cfg = EIGRNConfig(vocab_size=tokenizer.vocab_size)
+        # Harness checkpoints store {"model", "kind"} with no cfg. Rebuild the
+        # config from the kind + a small registry matching run_all_evals.py.
+        kind = ckpt.get("kind")
+        HARB = {
+            "m2_eigrn_full": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64,
+                                  n_slots=128, top_r=4, use_memory=True, dense=False),
+            "m3_eigrn_no_mem": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64,
+                                    n_slots=128, top_r=4, use_memory=False, dense=False),
+            "m4_eigrn_dense": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64,
+                                   n_slots=128, top_r=4, use_memory=False, dense=True),
+        }
+        if kind in HARB:
+            cfg = EIGRNConfig(vocab_size=tokenizer.vocab_size, **HARB[kind])
+        else:
+            # fall back to default 300M config (vocab from tokenizer)
+            cfg = EIGRNConfig(vocab_size=tokenizer.vocab_size)
     model = EIGRN(cfg).to(device)
     model.load_state_dict(ckpt["model"])
     model.eval()
