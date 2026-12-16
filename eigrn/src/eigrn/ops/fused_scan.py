@@ -24,13 +24,17 @@ sequence is partitioned into chunks.
 
 Implementation
 --------------
-The scan is a single :func:`triton.language.associative_scan` over the time
-axis, running on a grid of ``(B, D / BLOCK_D)`` programs where each program owns
-the *full* ``T`` dimension for a block of ``BLOCK_D`` features.  The combine
-function implements the associative operator above, and the carried initial
-state ``h0`` is applied on the way out as ``H = A_pref * h0 + B_pref``.  The
-kernel is store-style (writes into an output buffer; never *returns* tensors),
-so it interoperates with an explicit ``torch.autograd.Function``.
+The scan runs on a grid of ``(B, D / BLOCK_D)`` programs where each program owns
+the *full* ``T`` dimension for a block of ``BLOCK_D`` features, processed as
+``N_TILES`` tiles of ``BLOCK_T`` steps.  Within each tile a local
+:func:`triton.language.associative_scan` computes the per-step prefix of the
+tile; across tiles the composed operator ``(A_acc, B_acc)`` is carried in
+registers (the "hidden state" the per-chunk loop used to thread through
+Python).  The combine function implements the associative operator above, and
+the initial state ``h0`` is applied on the way out as
+``H = A_pref * h0 + B_pref``.  The kernel is store-style (writes into an output
+buffer; never *returns* tensors), so it interoperates with an explicit
+``torch.autograd.Function``.
 
 Triton 3.9 gotchas (worked around)
 ----------------------------------
@@ -110,47 +114,71 @@ def _fused_scan_kernel(
     stride_o_d,
     BLOCK_T: tl.constexpr,
     BLOCK_D: tl.constexpr,
+    N_TILES: tl.constexpr,
 ):
-    """Global inclusive scan ``h_t = A_t h_{t-1} + b_t`` over the time axis."""
+    """Global inclusive scan ``h_t = A_t h_{t-1} + b_t`` over the time axis.
+
+    Each program owns the full ``T`` dimension for a block of ``BLOCK_D``
+    features, processed as ``N_TILES`` tiles of ``BLOCK_T`` steps.  Within a
+    tile we run a local ``associative_scan``; across tiles we carry the composed
+    operator ``(A_acc, B_acc)`` in registers.  ``BLOCK_T`` is kept small (<= 256)
+    so the scan's shared-memory footprint stays under the hardware limit.
+    """
     pid_b = tl.program_id(0)   # batch index
     pid_d = tl.program_id(1)   # feature-block index
 
-    # Feature (D) offsets for this program.
     offs_d = pid_d * BLOCK_D + tl.arange(0, BLOCK_D)
     d_mask = offs_d < D
 
-    # Time offsets (padded to BLOCK_T = next_power_of_2(T)).
-    offs_t = tl.arange(0, BLOCK_T)
-    t_mask = offs_t < T
-
-    load_mask = t_mask[:, None] & d_mask[None, :]
-
-    # Load the per-step operators (A_t, b_t).  Out-of-range lanes (t >= T) are
-    # neutral: A = 1 (identity multiply) and b = 0 (identity add), so they do
-    # not disturb the scan of the valid prefix.
-    a_ptrs = a_ptr + pid_b * stride_a_b + offs_d[None, :] * stride_a_d + offs_t[:, None] * stride_a_t
-    b_ptrs = b_ptr + pid_b * stride_b_b + offs_d[None, :] * stride_b_d + offs_t[:, None] * stride_b_t
-    A = tl.load(a_ptrs, mask=load_mask, other=1.0)   # (BLOCK_T, BLOCK_D)
-    Bb = tl.load(b_ptrs, mask=load_mask, other=0.0)  # (BLOCK_T, BLOCK_D)
-
-    # Single parallel scan over the (power-of-two padded) time axis.
-    A_pref, B_pref = tl.associative_scan((A, Bb), 0, _combine)
-
-    # Apply the carried initial state: h_t = A_pref * h0 + B_pref.
+    # Initial carried state (the "hidden" h0 must still be applied on output).
     h0 = tl.load(h0_ptr + pid_b * stride_h0_b + offs_d * stride_h0_d, mask=d_mask, other=0.0)
-    H = A_pref * h0[None, :] + B_pref
 
-    o_ptrs = out_ptr + pid_b * stride_o_b + offs_d[None, :] * stride_o_d + offs_t[:, None] * stride_o_t
-    tl.store(o_ptrs, H, mask=load_mask)
+    # Carry = composed operator of all steps processed so far (identity at start).
+    A_acc = tl.full((BLOCK_D,), 1.0, tl.float32)
+    B_acc = tl.full((BLOCK_D,), 0.0, tl.float32)
+
+    idx = tl.arange(0, BLOCK_T)  # local time positions within a tile
+
+    for tile in tl.static_range(0, N_TILES):
+        offs_t = tile * BLOCK_T + idx          # global time positions
+        t_mask = offs_t < T
+        load_mask = t_mask[:, None] & d_mask[None, :]
+
+        a_ptrs = a_ptr + pid_b * stride_a_b + offs_d[None, :] * stride_a_d + offs_t[:, None] * stride_a_t
+        b_ptrs = b_ptr + pid_b * stride_b_b + offs_d[None, :] * stride_b_d + offs_t[:, None] * stride_b_t
+        a_tile = tl.load(a_ptrs, mask=load_mask, other=1.0)   # (BLOCK_T, BLOCK_D)
+        b_tile = tl.load(b_ptrs, mask=load_mask, other=0.0)
+
+        # Local inclusive scan of this tile (identity-seeded).
+        A_local, B_local = tl.associative_scan((a_tile, b_tile), 0, _combine)
+
+        # Compose with the carry from preceding tiles (earlier operator first):
+        #   (A_acc, B_acc) . (A_local, B_local) = (A_local*A_acc, A_local*B_acc + B_local)
+        A_full = A_local * A_acc[None, :]
+        B_full = A_local * B_acc[None, :] + B_local
+
+        H = A_full * h0[None, :] + B_full
+        o_ptrs = out_ptr + pid_b * stride_o_b + offs_d[None, :] * stride_o_d + offs_t[:, None] * stride_o_t
+        tl.store(o_ptrs, H, mask=load_mask)
+
+        # Update the carry to the composition of this tile = its last valid row.
+        #   last_valid_idx = max valid local index (BLOCK_T-1 for full tiles).
+        last_idx = tl.max(tl.where(t_mask, idx, -1))          # scalar
+        is_last = idx == last_idx
+        A_acc = tl.sum(tl.where(is_last[:, None], A_full, 0.0), axis=0)  # (BLOCK_D,)
+        B_acc = tl.sum(tl.where(is_last[:, None], B_full, 0.0), axis=0)
 
 
 def _scan_forward(a: Tensor, b: Tensor, h0: Tensor) -> Tensor:
     """Run the Triton kernel over the full (already upcast) sequence (no autograd)."""
     B, T, D = a.shape
     out = torch.empty_like(a)
-    BLOCK_T = triton.next_power_of_2(T)
     BLOCK_D = min(D, 32) if D > 0 else 1
     BLOCK_D = triton.next_power_of_2(BLOCK_D)
+    # Kept small so the associative_scan shared-memory footprint (roughly
+    # BLOCK_T * BLOCK_D * 4 bytes * 2) stays under the ~96 KiB hardware limit.
+    BLOCK_T = min(triton.next_power_of_2(T), 256)
+    N_TILES = triton.cdiv(T, BLOCK_T)
     grid = (B, triton.cdiv(D, BLOCK_D))
     _fused_scan_kernel[grid](
         a, b, h0, out,
@@ -159,7 +187,7 @@ def _scan_forward(a: Tensor, b: Tensor, h0: Tensor) -> Tensor:
         b.stride(0), b.stride(1), b.stride(2),
         h0.stride(0), h0.stride(1),
         out.stride(0), out.stride(1), out.stride(2),
-        BLOCK_T=BLOCK_T, BLOCK_D=BLOCK_D, num_warps=4,
+        BLOCK_T=BLOCK_T, BLOCK_D=BLOCK_D, N_TILES=N_TILES, num_warps=4,
     )
     return out
 
@@ -188,6 +216,11 @@ class _FusedScanFunction(torch.autograd.Function):
             raise ValueError(f"sequence length T must be >= 1; got {T}")
         if h0.shape != (B, D):
             raise ValueError(f"h0 must have shape ({B}, {D}); got {tuple(h0.shape)}")
+
+        # CPU (or non-CUDA) inputs: the Triton kernel requires CUDA, so fall
+        # back to the exact pure-PyTorch reference (still fully differentiable).
+        if not a.is_cuda:
+            return parallel_scan(a, b, h0)
 
         a = a.contiguous()
         b = b.contiguous()
@@ -267,18 +300,12 @@ def fused_scan(a: torch.Tensor, b: torch.Tensor, h0: torch.Tensor) -> torch.Tens
     -----
     Half-precision inputs are upcast to fp32 inside the kernel (as the reference
     does) and cast back on store.  Back-propagation is supported via an explicit
-    ``torch.autograd.Function`` adjoint.
+    ``torch.autograd.Function`` adjoint.  Non-CUDA inputs fall back to the
+    pure-PyTorch reference.
     """
-    if a.ndim != 3 or b.ndim != 3:
-        raise ValueError(f"fused_scan expects 3-D inputs (B, T, D); got a.ndim={a.ndim}, b.ndim={b.ndim}")
-    if a.shape != b.shape:
-        raise ValueError(f"a and b must have equal shape; got {tuple(a.shape)} vs {tuple(b.shape)}")
-    B, T, D = a.shape
-    if T < 1:
-        raise ValueError(f"sequence length T must be >= 1; got {T}")
-    if h0.shape != (B, D):
-        raise ValueError(f"h0 must have shape ({B}, {D}); got {tuple(h0.shape)}")
     if not a.is_cuda:
-        # CPU (or non-CUDA) fallback: the Triton kernel requires CUDA.
+        # Non-CUDA fallback: the Triton kernel requires CUDA.  Route directly to
+        # the pure-PyTorch reference (avoiding the custom Function entirely, so
+        # its backward pass and save_for_backward are never involved on CPU).
         return parallel_scan(a, b, h0)
     return _FusedScanFunction.apply(a, b, h0)

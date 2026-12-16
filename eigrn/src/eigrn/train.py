@@ -194,10 +194,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--steps", type=int, default=100000)
     p.add_argument("--warmup", type=int, default=2000)
     p.add_argument("--min-lr-ratio", type=float, default=0.1)
-    p.add_argument("--log-every", type=int, default=100)
-    p.add_argument("--eval-every", type=int, default=1000)
+    p.add_argument("--log-every", type=int, default=10)
+    p.add_argument("--eval-every", type=int, default=50)
     p.add_argument("--save-dir", default="checkpoints")
-    p.add_argument("--save-every", type=int, default=1000)
+    p.add_argument("--save-every", type=int, default=100)
     p.add_argument("--resume", default="", help="checkpoint .pt to resume from")
     p.add_argument("--device", default="")
     p.add_argument("--aux-weight", type=float, default=0.0,
