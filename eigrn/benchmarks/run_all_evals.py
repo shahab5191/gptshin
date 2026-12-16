@@ -78,6 +78,17 @@ CFGS = {
     "m4_eigrn_dense": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
 }
 
+# Per-model micro-batch, chosen to keep peak VRAM < 12 GB while maximizing GPU
+# utilization.  grad_accum = 65536 / (micro * block) so tokens/step stays 65536.
+# (mamba2 at d=1024 is the most memory-hungry; it can't fit micro 8.)
+MICRO_BATCH = {
+    "m0_transformer": 8,
+    "m1_mamba2": 4,
+    "m2_eigrn_full": 8,
+    "m3_eigrn_no_mem": 8,
+    "m4_eigrn_dense": 8,
+}
+
 
 def count_params(model: nn.Module) -> int:
     return sum(p.numel() for p in model.parameters())
@@ -110,8 +121,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--data", default="data/fwe_bpe_train.bin")
     p.add_argument("--val", default="data/fwe_bpe_val.bin")
     p.add_argument("--block-size", type=int, default=1024)
-    p.add_argument("--micro-batch", type=int, default=2)
-    p.add_argument("--grad-accum", type=int, default=32)
+    p.add_argument("--micro-batch", type=int, default=8)
+    p.add_argument("--grad-accum", type=int, default=8)
     args = p.parse_args(argv)
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
@@ -135,10 +146,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.fast:
         args.steps = 5
         args.block_size = 64
-        args.micro_batch = 2
-        args.grad_accum = 1
         for k in kinds:
             CFGS[k] = FAST_CFG_OVERRIDE.get(k, CFGS[k])
+            MICRO_BATCH[k] = 2
 
     train_data = hc.load_tokens(args.data) if os.path.exists(args.data) else None
     val_data = hc.load_tokens(args.val) if os.path.exists(args.val) else None
@@ -181,11 +191,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             continue
         model = build_model(kind, vocab, cfg).to(device)
         print(f"\n--- training {kind} ---", flush=True)
+        block = getattr(args, "block_size", 1024)
+        micro = MICRO_BATCH.get(kind, 8)
+        grad_accum = max(1, 65536 // (micro * block))  # keep 65,536 tokens/step
         m = hc.train_model(model, kind, train_data, val_data, tokenizer, device,
                            argparse.Namespace(
-                               block_size=getattr(args, "block_size", 1024),
-                               micro_batch=getattr(args, "micro_batch", 2),
-                               grad_accum=getattr(args, "grad_accum", 32),
+                               block_size=block,
+                               micro_batch=micro,
+                               grad_accum=grad_accum,
                                steps=args.steps, lr=3e-4, weight_decay=0.01,
                                warmup=int(args.steps*0.1), min_lr_ratio=0.1,
                                log_every=min(250, max(1, args.steps)),
