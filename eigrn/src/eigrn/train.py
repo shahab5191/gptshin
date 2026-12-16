@@ -322,7 +322,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             ms = running_spar / args.log_every
             bpb = running_nats / max(1, running_bytes) / LN2
             dt = time.time() - t0
-            toks = (args.batch_size * args.block_size * args.log_every) / max(dt, 1e-6)
+            # tokens processed in this window = batch * block * grad_accum (each
+            # optimizer step runs grad_accum micro-steps) * log_every steps.
+            toks = (args.batch_size * args.block_size * args.grad_accum * args.log_every) / max(dt, 1e-6)
             line = (f"[eigrn-train] step {step+1:>7}/{args.steps} | "
                     f"loss {mean:.4f} ppl {_ppl(mean):.1e} bpb {bpb:.4f} | aux {ma:.4f} spar {ms:.3f} | "
                     f"gnorm {grad_norm:.2f} | {dt:.1f}s {toks:,.0f} tok/s")
