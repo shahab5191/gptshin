@@ -170,6 +170,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     print("\n=== STAGE 2: train to token parity ===")
     for kind in kinds:
         cfg = dict(CFGS[kind])
+        final_ckpt = os.path.join(args.out, f"{kind}_final.pt")
+        if os.path.exists(final_ckpt):
+            print(f"--- {kind}: checkpoint exists, loading (skip training) ---", flush=True)
+            model = build_model(kind, vocab, cfg).to(device)
+            model.load_state_dict(torch.load(final_ckpt, map_location=device,
+                                             weights_only=True)["model"])
+            results[kind] = {"kind": kind}
+            del model
+            continue
         model = build_model(kind, vocab, cfg).to(device)
         print(f"\n--- training {kind} ---", flush=True)
         m = hc.train_model(model, kind, train_data, val_data, tokenizer, device,

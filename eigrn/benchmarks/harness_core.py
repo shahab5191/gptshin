@@ -157,15 +157,15 @@ def train_model(model, kind, data, val_data, tokenizer, device, args, log_root):
 
     model.train()
     step_time = 0.0
+    win_nats = 0.0      # summed CE nats over the logging window
+    win_bytes = 0       # decoded bytes
+    win_tokens = 0      # target tokens (for a correct mean loss)
     for step in range(total_steps):
         lri = lr_for_step(step, lr, warmup, total_steps, args.min_lr_ratio)
         for g in optimizer.param_groups:
             g["lr"] = lri
         optimizer.zero_grad(set_to_none=True)
         t0 = time.time()
-        step_nats = 0.0
-        step_bytes = 0
-        step_loss = 0.0
         for _ in range(accum):
             xb, yb = get_batch(data, micro, block, device)
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
@@ -179,28 +179,29 @@ def train_model(model, kind, data, val_data, tokenizer, device, args, log_root):
                             extra = extra + v.float()
                 loss = ce + args.aux_weight * extra
             (loss / accum).backward()
-            step_nats += ce.item()
-            step_bytes += int(byte_len[yb].sum().item())
-            step_loss += ce.item() / yb.numel()
+            win_nats += ce.item()
+            win_bytes += int(byte_len[yb].sum().item())
+            win_tokens += yb.numel()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
         step_time += time.time() - t0
 
         if (step + 1) % args.log_every == 0:
-            bpb = step_nats / max(1, step_bytes) / LN2
+            bpb = win_nats / max(1, win_bytes) / LN2
+            mean_loss = win_nats / max(1, win_tokens)   # correct per-token mean
             sp = model.get_sparsity() if hasattr(model, "get_sparsity") else None
-            row = {"step": step + 1, "loss": step_loss / args.log_every,
+            row = {"step": step + 1, "loss": mean_loss,
                    "bpb": bpb, "lr": lri,
                    "tokens": (step + 1) * micro * block * accum,
                    "sparsity": (float(sp) if sp is not None else None),
                    "tok_s": (micro * block * accum * args.log_every) / max(step_time, 1e-6)}
             mf.write(json.dumps(row) + "\n"); mf.flush()
-            print(f"[{kind}] step {step+1}/{total_steps} loss {row['loss']:.4f} "
+            print(f"[{kind}] step {step+1}/{total_steps} loss {mean_loss:.4f} "
                   f"bpb {bpb:.4f} tok/s {row['tok_s']:,.0f}", flush=True)
             step_time = 0.0
-            step_nats = 0.0
-            step_bytes = 0
-            step_loss = 0.0
+            win_nats = 0.0
+            win_bytes = 0
+            win_tokens = 0
 
     mf.close()
     # final val bpb

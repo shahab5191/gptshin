@@ -59,6 +59,7 @@ which is exact, fully differentiable, and loads in ``O(log T)`` parallel steps.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
 import torch
@@ -70,7 +71,7 @@ from torch.utils.checkpoint import checkpoint as _checkpoint
 from eigrn.ops.associative_scan import parallel_scan
 from eigrn.ops.fused_scan import fused_scan
 
-__all__ = ["Mamba2"]
+__all__ = ["Mamba2", "MambaState"]
 
 # Small floor on ``dt`` (via softplus + clamp) guaranteeing a strictly positive
 # discretization step so ``A_bar = exp(dt * A)`` stays inside (0, 1].
@@ -101,13 +102,38 @@ class RMSNorm(nn.Module):
         return y
 
 
+@dataclass
+class MambaState:
+    """Per-layer autoregressive resume state for O(1) single-token ``step`` decode.
+
+    The full-sequence ``_scan``/conv path is trivially parallelised over ``T``;
+    for single-token generation we instead carry the recurrent quantities so each
+    ``step`` is ``O(1)`` in the context length (the central SSM advantage):
+
+    * ``h``          -- SSM hidden state ``(B, d_inner, d_state)``.
+    * ``conv_state`` -- the last ``kernel - 1`` pre-activation conv inputs
+                        ``(B, d_inner, kernel - 1)`` (needed to evaluate the causal
+                        depthwise conv for the next token without recomputing).
+
+    Both are detached by the model so decoding does not grow the autograd graph.
+    """
+
+    h: Tensor
+    conv_state: Tensor
+
+    def detach(self) -> "MambaState":
+        return MambaState(h=self.h.detach(), conv_state=self.conv_state.detach())
+
+    def to(self, device: torch.device | str) -> "MambaState":
+        return MambaState(h=self.h.to(device), conv_state=self.conv_state.to(device))
+
+
 class MambaBlock(nn.Module):
     """A single Mamba pre-norm block: conv -> SiLU -> selective scan -> residual.
 
     Mamba's "inner" expansion dimension (``d_inner = 2 * d_model``) plays the
     role of the FFN, so no separate MLP is needed.
     """
-
     def __init__(self, d_model: int, d_state: int, d_inner: int, conv_kernel: int = 4):
         super().__init__()
         self.d_model = d_model
@@ -171,6 +197,16 @@ class MambaBlock(nn.Module):
 
         Returns the hidden-mixed output ``y`` of shape ``(B, T, d_inner)``.
         """
+        y, _ = self._scan_with_hidden(xz)
+        return y
+
+    def _scan_with_hidden(self, xz: Tensor) -> Tuple[Tensor, Tensor]:
+        """Selective SSM over ``xz`` returning ``(y, h_last)``.
+
+        ``y``      -- output ``(B, T, d_inner)``.
+        ``h_last`` -- the SSM hidden state after the final token, ``(B, d_inner, d_state)``
+                      (the carried recurrence quantity for O(1) ``step`` decode).
+        """
         B, T, d_inner = xz.shape
         ds = self.d_state
 
@@ -218,12 +254,22 @@ class MambaBlock(nn.Module):
 
         # Output: y_t[c] = sum_n C_t[c, n] * H_t[c, n] + D[c] * x_t[c]
         y = (Cc.unsqueeze(-2) * H).sum(-1)  # (B, T, d_inner)
-        y = y + self.D * xz
-        return y
+        y = y + self.D.to(dt.dtype) * xz
+        h_last = H[:, -1].contiguous()  # (B, d_inner, d_state)
+        return y, h_last
 
     # -- per-token deconvolution (for ``step`` decoding) ------------------ #
     def forward(self, x: Tensor) -> Tensor:
         """Whole-sequence forward: ``(B, T, d_model) -> (B, T, d_model)``."""
+        y, _ = self.forward_with_state(x)
+        return y
+
+    def forward_with_state(self, x: Tensor) -> Tuple[Tensor, "MambaState"]:
+        """Whole-sequence forward returning ``(y, resume_state)``.
+
+        ``resume_state`` captures the SSM hidden state and conv history at the
+        *final* position so a subsequent :meth:`step` continues exactly.
+        """
         B, T, _ = x.shape
         z = self.norm(x)
 
@@ -232,15 +278,73 @@ class MambaBlock(nn.Module):
         x_db, gate = proj.chunk(2, dim=-1)  # each (B, T, d_inner)
 
         # Causal depthwise conv over the time axis: (B, d_inner, T).
-        # We left-pad by (kernel-1) so each output step only sees the past.
         conv = self.conv1d(x_db.transpose(1, 2))  # (B, d_inner, T + k - 1)
         conv = conv[..., :T].transpose(1, 2)  # strip the causal tail -> (B, T, d_inner)
         xz = F.silu(conv)
 
-        y = self._scan(xz)  # (B, T, d_inner)
+        y, h_last = self._scan_with_hidden(xz)  # (B, T, d_inner), (B, d_inner, d_state)
 
         out = self.out_proj(y * F.silu(gate))
-        return x + out
+
+        # Resume state: the SSM hidden after the final token and the last
+        # ``kernel - 1`` pre-activation conv inputs (for causal conv continuity).
+        k = self.conv1d.kernel_size[0]
+        conv_state = x_db[:, -(k - 1) :].transpose(1, 2).contiguous()  # (B, d_inner, k-1)
+        state = MambaState(h=h_last, conv_state=conv_state)
+        return x + out, state
+
+    def init_state(self, batch_size: int, device: torch.device) -> MambaState:
+        """Fresh zeroed resume state for ``batch_size`` sequences."""
+        k = self.conv1d.kernel_size[0]
+        return MambaState(
+            h=torch.zeros(batch_size, self.d_inner, self.d_state, device=device),
+            conv_state=torch.zeros(batch_size, self.d_inner, k - 1, device=device),
+        )
+
+    def step(self, x: Tensor, state: MambaState) -> Tuple[Tensor, MambaState]:
+        """Single-token forward ``(B, 1, d_model) -> (B, 1, d_model)`` (O(1) in T).
+
+        ``x`` is one token (``T == 1``); ``state`` is the prior resume state.
+        Reuses the causal conv history and SSM hidden state so decoding does not
+        rescatter the full context.  Matches :meth:`forward_with_state` exactly.
+        """
+        B, T, _ = x.shape
+        z = self.norm(x)
+        proj = self.in_proj(z)  # (B, 1, 2*d_inner)
+        x_db, gate = proj.chunk(2, dim=-1)  # each (B, 1, d_inner)
+
+        # Evaluate the causal conv for the new token using the carried history.
+        # Cross-correlation semantics of ``nn.Conv1d`` with ``padding=k-1``:
+        #     out[t] = bias + sum_i w[i] * x[t - (k-1) + i]      (x[<0] == 0)
+        # i.e. ``w[i]`` weights ``x[t-(k-1)+i]``, with ``w[0]`` on the oldest and
+        # ``w[k-1]`` on the newest token.  ``hist = [x_{t-k+1}, ..., x_t]`` is
+        # ordered oldest -> newest, so ``w[i]`` aligns with ``hist[i]`` directly.
+        w = self.conv1d.weight  # (d_inner, 1, k)
+        k = w.shape[-1]
+        hist = torch.cat([state.conv_state, x_db.transpose(1, 2)], dim=-1)  # (B, d_inner, k)
+        conv = (w.squeeze(1) * hist).sum(-1) + self.conv1d.bias  # (B, d_inner)
+        xz = F.silu(conv.unsqueeze(1))  # (B, 1, d_inner)
+
+        ds = self.d_state
+        xz_proj = self.x_proj(xz)  # (B, 1, 2*ds + 1)
+        dt = F.softplus(self.dt_proj(xz_proj)).clamp_min(_DT_EPS)  # (B, 1, d_inner)
+        Bc = xz_proj[..., 1 : 1 + ds]   # (B, 1, ds)
+        Cc = xz_proj[..., 1 + ds : 1 + 2 * ds]  # (B, 1, ds)
+
+        A = self.A_log.to(dt.dtype)  # (d_inner, ds)
+        A_bar = torch.exp(dt.unsqueeze(-1) * A)  # (B, 1, d_inner, ds)
+        B_bar = dt.unsqueeze(-1) * Bc.unsqueeze(-2)  # (B, 1, d_inner, ds)
+
+        # One recurrence step: h_t = A_bar * h_{t-1} + B_bar * x_t.
+        h = A_bar * state.h.unsqueeze(1) + B_bar * xz.unsqueeze(-1)  # (B, 1, d_inner, ds)
+        # Output y (B, 1, d_inner): C @ h summed over the state axis + D skip.
+        y = (Cc.unsqueeze(-2) * h).sum(-1) + self.D.to(dt.dtype) * xz  # (B, 1, d_inner)
+
+        out = self.out_proj(y * F.silu(gate))  # (B, 1, d_model)
+
+        # New resume state: last hidden + shifted conv history.
+        new_conv_state = hist[..., 1:].contiguous()  # drop oldest, keep newest k-1
+        return x + out, MambaState(h=h.squeeze(1), conv_state=new_conv_state)
 
 
 class Mamba2(nn.Module):
@@ -315,28 +419,42 @@ class Mamba2(nn.Module):
         x = self._embed_forward(ids)
         return self._logits_from_hidden(x)
 
-    def prefill(self, ids: Tensor) -> Tuple[Tensor, List]:
-        """Process a prompt and return ``(logits, states)`` for step decoding.
+    def prefill(self, ids: Tensor) -> Tuple[Tensor, List[MambaState]]:
+        """Process a prompt and return ``(logits, states)`` for O(1) decoding.
 
-        ``states`` carries a per-layer snapshot of the input needed to resume
-        single-token autoregression.  For simplicity we resume the *whole*
-        sequence context the same way :class:`TransformerBaseline` does (carry
-        the previously seen ids), which is exact for Mamba as well.
+        ``states`` is a per-layer :class:`MambaState` list capturing the SSM
+        hidden state and conv history at the final position, so :meth:`step`
+        continues autoregressively without rescattering the context.
         """
         if ids.dim() == 1:
             ids = ids.unsqueeze(0)
-        logits = self.forward(ids)
-        # State = the raw ids seen so far (recompute-friendly, O(1) storage).
-        return logits, [ids]
+        B = ids.shape[0]
+        x = self.embed(ids)
+        states: List[MambaState] = []
+        for block in self.blocks:
+            x, st = block.forward_with_state(x)
+            st = st.detach()
+            states.append(st)
+        logits = self._logits_from_hidden(self.norm(x))
+        return logits, states
 
-    def step(self, token_id: Tensor, states: List) -> Tuple[Tensor, List]:
-        """Decode a single token given prior ``states`` (list of prior ids)."""
+    def step(
+        self, token_id: Tensor, states: List[MambaState]
+    ) -> Tuple[Tensor, List[MambaState]]:
+        """Decode a single token given prior ``states`` (O(1) in context length).
+
+        Runs one ``MambaBlock.step`` per layer, carrying the recurrence and conv
+        history forward.  Returns ``(B, 1, V)`` logits and the advanced states.
+        """
         if token_id.dim() == 1:
-            token_id = token_id.unsqueeze(0)  # (1, T=1)
-        ctx = torch.cat([states[0], token_id], dim=1)  # (B, T)
-        logits = self.forward(ctx)
-        last = logits[:, -1:, :]  # (B, 1, V)
-        return last, [ctx]
+            token_id = token_id.unsqueeze(0)
+        x = self.embed(token_id)  # (B, 1, d_model)
+        new_states: List[MambaState] = []
+        for block, st in zip(self.blocks, states):
+            x, st = block.step(x, st)
+            new_states.append(st.detach())
+        logits = self._logits_from_hidden(self.norm(x))  # (B, 1, V)
+        return logits, new_states
 
     def get_sparsity(self):
         """Mamba has no sparsity mask; return ``None`` to satisfy the contract."""
