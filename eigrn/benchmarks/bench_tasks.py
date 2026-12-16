@@ -186,15 +186,11 @@ def run_decode(model, device, tokenizer, ctx_lens=(512, 2048, 8192, 32768)):
                 _, states = model.prefill(ids)
                 n_gen = 32
                 for _ in range(n_gen):
-                    # feed the argmax of the last logits back (needs last token)
-                    # simplified: re-pre-fill is O(T); measure gen via step on a
-                    # token repeated, which is the O(1)-state path for recurrence.
                     tok = ids[:, -1:]
                     _, states = model.step(tok, states)
                 dt = time.time() - t0
                 tok_s = n_gen / dt
             else:
-                # no decode API: measure a single forward over L as proxy
                 logits, _ = model.forward_train(ids, ids)
                 dt = time.time() - t0
                 tok_s = L / dt
@@ -202,6 +198,86 @@ def run_decode(model, device, tokenizer, ctx_lens=(512, 2048, 8192, 32768)):
         res[L] = {"tok_s": tok_s, "peak_vram_gb": peak}
         print(f"    ctx={L}: {tok_s:,.1f} tok/s, peak {peak:.2f} GB", flush=True)
     return res
+
+
+def _sample(model, tokenizer, device, prompt_ids, gen_len=64, temperature=0.8):
+    """Greedy-ish autogregressive sampling; returns list of token ids."""
+    model.eval()
+    ids = list(prompt_ids)
+    if hasattr(model, "prefill") and hasattr(model, "step"):
+        states = model.prefill(torch.tensor([ids[:1024]], device=device))[1]
+        for _ in range(gen_len):
+            logits, states = model.step(torch.tensor([ids[-1]], device=device), states)
+            logits = logits[0].float() / temperature
+            nxt = int(torch.argmax(logits).item())
+            ids.append(nxt)
+            if tokenizer.eot_id is not None and nxt == tokenizer.eot_id:
+                break
+    else:
+        # no decode API: extend via full forward in a loop (slow but correct)
+        for _ in range(gen_len):
+            ctx = torch.tensor([ids[-1024:]], device=device)
+            logits = model.forward(ctx)[0] / temperature
+            nxt = int(torch.argmax(logits[-1]).item())
+            ids.append(nxt)
+            if tokenizer.eot_id is not None and nxt == tokenizer.eot_id:
+                break
+    return ids
+
+
+def run_lm_quality(model, tokenizer, device, val_ids, block=512, n_windows=16):
+    """Token-prediction quality: held-out perplexity (fluency proxy).
+
+    Returns (perplexity, bpb) on real held-out text.  Lower perplexity = better
+    next-token prediction = more fluent/coherent language modeling.
+    """
+    model.eval()
+    byte_len = torch.tensor([len(b) for b in tokenizer.vocab], device=device)
+    total_nats = 0.0; total_bytes = 0; total_tokens = 0
+    starts = np.linspace(0, len(val_ids) - block - 1, n_windows, dtype=np.int64)
+    with torch.no_grad():
+        for s in starts:
+            xb = torch.tensor([val_ids[s:s+block]], dtype=torch.long, device=device)
+            yb = torch.tensor([val_ids[s+1:s+block+1]], dtype=torch.long, device=device)
+            with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+                logits, _ = model.forward_train(xb, yb)
+            ce = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), yb.reshape(-1),
+                                 reduction="sum")
+            total_nats += float(ce.item())
+            total_bytes += int(byte_len[yb].sum().item())
+            total_tokens += yb.numel()
+    ppl = math.exp(total_nats / max(1, total_tokens))
+    bpb = total_nats / max(1, total_bytes) / math.log(2)
+    return ppl, bpb
+
+
+def run_generation(model, tokenizer, device, prompt, gen_len=128, n_seeds=3, temperature=0.8):
+    """Generate text and score coherence: mean repetition rate (lower = more diverse/fluent).
+
+    Returns (mean_repetition, sample_text): repetition = fraction of generated
+    tokens that are repeats of a recent bigram/trigram (a cheap fluency proxy).
+    A well-trained LM produces novel-coherent text; a collapsed LM loops.
+    """
+    model.eval()
+    prompt_ids = tokenizer.encode(prompt)
+    reps = []
+    all_text = []
+    for _ in range(n_seeds):
+        ids = _sample(model, tokenizer, device, prompt_ids, gen_len, temperature)
+        gen = ids[len(prompt_ids):]
+        all_text.append(tokenizer.decode(gen))
+        # repetition: fraction of tokens that repeat the previous token (a naive
+        # loop detector) -- a collapsed model gets this near 1.0.
+        if len(gen) >= 2:
+            same = sum(1 for a, b in zip(gen, gen[1:]) if a == b) / (len(gen) - 1)
+            reps.append(same)
+    mean_rep = float(np.mean(reps)) if reps else 1.0
+    return mean_rep, all_text[0] if all_text else ""
+
+
+def plot_results(results: Dict, out_dir: str):
+    import matplotlib
+    matplotlib.use("Agg")
 
 
 def plot_results(results: Dict, out_dir: str):

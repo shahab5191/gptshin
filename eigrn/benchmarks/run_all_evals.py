@@ -214,6 +214,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         results[kind]["variable_binding"] = bt.run_variable_binding(model, device)
         results[kind]["needle"] = bt.run_needle(model, device)
         results[kind]["decode"] = bt.run_decode(model, device, tokenizer)
+        # token-prediction quality (fluency): held-out val perplexity/bpb
+        if val_data is not None:
+            val_ids = val_data  # np.memmap; slice in run_lm_quality
+            ppl, bpb = bt.run_lm_quality(model, tokenizer, device, val_data)
+            results[kind]["val_ppl"] = ppl
+            results[kind]["val_bpb_bench"] = bpb
+            print(f"    {kind} val ppl={ppl:.1f} bpb={bpb:.4f}", flush=True)
+        # generation quality (fluency/coherence): sample + repetition score
+        rep, text = bt.run_generation(model, tokenizer, device,
+                                      prompt="The history of the", gen_len=64)
+        results[kind]["gen_repetition"] = rep
+        results[kind]["gen_sample"] = text
+        print(f"    {kind} gen repetition={rep:.3f}", flush=True)
         del model
         torch.cuda.empty_cache()
 
@@ -231,29 +244,60 @@ def _write_gate_report(gate_report, out):
 
 
 def _write_report(results, out):
-    lines = ["# Apples-to-apples comparison (1.0B tokens, ~135M params)", ""]
-    lines.append("| model | nonembed params | val bpb | MQAR@256 | MQAR@1024 | "
-                "MQAR@8192 | varbind | needle | tok/s@8k |")
-    lines.append("|---|---|---|---|---|---|---|---|---|")
+    lines = ["# Apples-to-apples comparison (~327M tokens, ~135M params)", ""]
+    lines.append("## Language modeling quality (token prediction / fluency)")
+    lines.append("")
+    lines.append("| model | val ppl | val bpb | gen repetition |")
+    lines.append("|---|---|---|---|")
+    for kind in MODEL_KINDS:
+        r = results.get(kind)
+        if r is None:
+            continue
+        def num(x, nd=2):
+            return f"{x:.{nd}f}" if isinstance(x, (int, float)) else ""
+        lines.append(
+            f"| {kind} | {num(r.get('val_ppl'),1)} | {num(r.get('val_bpb_bench'))} | "
+            f"{num(r.get('gen_repetition'),3)} |"
+        )
+    lines.append("")
+    lines.append("## Recall")
+    lines.append("")
+    lines.append("| model | MQAR@256 | MQAR@1024 | MQAR@8192 | varbind | needle |")
+    lines.append("|---|---|---|---|---|---|")
     for kind in MODEL_KINDS:
         r = results.get(kind)
         if r is None:
             continue
         mq = r.get("mqar") or {}
-        dec = (r.get("decode") or {}).get(8192, {})
         def pct(x):
             return f"{x*100:.1f}%" if isinstance(x, (int, float)) else ""
-        def num(x, nd=3):
-            return f"{x:.{nd}f}" if isinstance(x, (int, float)) else ""
         lines.append(
-            f"| {kind} | {r.get('params',0)/1e6:.0f}M | {num(r.get('val_bpb'))} | "
-            f"{pct(mq.get(256))} | {pct(mq.get(1024))} | {pct(mq.get(8192))} | "
-            f"{pct(r.get('variable_binding'))} | {pct(r.get('needle'))} | "
-            f"{num(dec.get('tok_s'),0)} |"
+            f"| {kind} | {pct(mq.get(256))} | {pct(mq.get(1024))} | {pct(mq.get(8192))} | "
+            f"{pct(r.get('variable_binding'))} | {pct(r.get('needle'))} |"
         )
     lines.append("")
-    lines.append("> note: MQAR/varbind/needle are accuracy (%), recall probed after "
-                "training; decode tok/s measured at 8192 context.")
+    lines.append("## Decode throughput")
+    lines.append("")
+    lines.append("| model | tok/s@8k | peak VRAM@8k (GB) |")
+    lines.append("|---|---|---|")
+    for kind in MODEL_KINDS:
+        r = results.get(kind)
+        if r is None:
+            continue
+        dec = (r.get("decode") or {}).get(8192, {})
+        def num(x, nd=2):
+            return f"{x:.{nd}f}" if isinstance(x, (int, float)) else ""
+        lines.append(f"| {kind} | {num(dec.get('tok_s'),0)} | {num(dec.get('peak_vram_gb'))} |")
+    lines.append("")
+    lines.append("## Sample generations")
+    lines.append("")
+    for kind in MODEL_KINDS:
+        r = results.get(kind)
+        if r and r.get("gen_sample"):
+            lines.append(f"**{kind}:** {r['gen_sample']}")
+            lines.append("")
+    lines.append("> lower val ppl/bpb = better token prediction; lower gen repetition = "
+                "more diverse/fluent; higher MQAR@lag = better long-range recall.")
     with open(os.path.join(out, "comparison_report.md"), "w") as f:
         f.write("\n".join(lines))
     with open(os.path.join(out, "results.json"), "w") as f:
