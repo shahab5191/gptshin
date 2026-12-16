@@ -17,7 +17,7 @@ tokenize with the EIGRN tokenizer, or (b) re-save your corpus with
 ``eigrn.tokenizer``.  The script detects the mismatch via a ``--vocab-size``
 guard and refuses to train on ids >= vocab_size.
 
-Example (300M model, bf16, 1× 16 GB GPU — micro-batch 6, effective batch ~66):
+Example (300M model, bf16, 1× 16 GB GPU — micro-batch 5, effective batch ~55):
 
     uv run eigrn-train
 
@@ -25,13 +25,13 @@ Example (300M model, bf16, 1× 16 GB GPU — micro-batch 6, effective batch ~66)
     uv run python -m eigrn.train \
         --data data/fwe_bpe_train.bin \
         --val  data/fwe_bpe_val.bin \
-        --batch-size 6 --block-size 1024 --grad-accum 11 \
+        --batch-size 5 --block-size 1024 --grad-accum 11 \
         --lr 3e-4 --steps 100000 --warmup 2000 \
         --save-dir checkpoints --log-every 100
 
-The defaults (``--batch-size 6`` x ``--block-size 1024``) peak ~12.5 GB and give
-~16k tok/s.  For longer context use ``--block-size 2048 --grad-checkpoint``
-(which frees ~2.7 GB of FFN activations in exchange for ~7% slower steps).
+The defaults (``--batch-size 5`` x ``--block-size 1024``) peak ~13.2 GB and give
+~15k tok/s.  For more headroom use ``--batch-size 4``, or ``--grad-checkpoint``
+to free activation memory for longer context / larger batch.
 """
 
 from __future__ import annotations
@@ -177,14 +177,18 @@ def evaluate(
 # Main
 # --------------------------------------------------------------------------- #
 def main(argv: Optional[list[str]] = None) -> int:
+    # Reduce CUDA fragmentation (helps avoid OOM at high batch sizes).  Must be
+    # set before any CUDA context is created.
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
     p = argparse.ArgumentParser(description="Train EIGRN")
     p.add_argument("--data", default="data/fwe_bpe_train.bin",
                    help="train corpus: .txt/.gz or uint16 .bin "
                         "(default: data/fwe_bpe_train.bin, the FineWeb-Edu stream)")
     p.add_argument("--val", default="data/fwe_bpe_val.bin",
                    help="val corpus (same format); empty = no val")
-    p.add_argument("--batch-size", type=int, default=6,
-                   help="micro-batch (6 x 1024 peaks ~12.5 GB; raise with --grad-checkpoint)")
+    p.add_argument("--batch-size", type=int, default=5,
+                   help="micro-batch (5 x 1024 peaks ~13.2 GB on a 16 GB card)")
     p.add_argument("--block-size", type=int, default=1024,
                    help="context length per example (1024 fits 16 GB VRAM; 2048 needs --grad-checkpoint)")
     p.add_argument("--grad-accum", type=int, default=11,
