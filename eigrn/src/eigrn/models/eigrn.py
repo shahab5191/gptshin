@@ -424,8 +424,19 @@ class EIGRNBlock(nn.Module):
             # token-driven circuit probability from the very first token, so
             # the bank accumulates a meaningful, retrievable routing signature
             # immediately (spec §3.4 "novelty insertion ... (k_{t*}, m_{t*})").
+            #
+            # Under ``coactivate`` we instead write ``P_tok`` (the token's own
+            # bottom-up route) rather than the blended ``P_s`` or the memory's
+            # own output.  Rationale: the bank must be a *pure* content->circuit
+            # index.  Writing the blend (or P_mem) would feed the memory's prior
+            # output back into itself, so each new slot carries a trace of every
+            # earlier slot; the averaged routing patterns then drift toward a
+            # uniform "gray" (representational collapse).  ``P_tok`` depends only
+            # on the current input, so it is a time-invariant, collapse-free
+            # signature.
             if self.use_memory:
-                mem = self.memory.update_chunk(K_s, P_s, W_s, surprise_s, mem)
+                write_mask = Pt_s if self.coactivate else P_s
+                mem = self.memory.update_chunk(K_s, write_mask, W_s, surprise_s, mem)
                 mem = mem.detach()
 
             H_parts.append(H_s)

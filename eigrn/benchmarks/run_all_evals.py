@@ -62,6 +62,22 @@ def build_model(kind: str, vocab_size: int, cfg: dict) -> nn.Module:
         dense = kind == "m4_eigrn_dense"
         c = EIGRNConfig(vocab_size=vocab_size, use_memory=use_memory, dense=dense, **cfg)
         return EIGRN(c)
+    if kind == "m5_eigrn_human":
+        # Human-like episodic memory: temporal grounding + thresholded read
+        # (parallel co-activation) + surprise-gated top-k write + graded
+        # additive co-activation.  Same 135M budget as m2 for fair comparison.
+        from eigrn import EIGRN, EIGRNConfig
+        c = EIGRNConfig(
+            vocab_size=vocab_size,
+            use_memory=True,
+            temporal_memory=True,
+            read_threshold=0.5,
+            write_topk=3,
+            write_threshold=0.3,
+            coactivate=True,
+            **cfg,
+        )
+        return EIGRN(c)
     raise ValueError(f"unknown model kind {kind}")
 
 
@@ -76,6 +92,7 @@ CFGS = {
     "m2_eigrn_full": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
     "m3_eigrn_no_mem": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
     "m4_eigrn_dense": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
+    "m5_eigrn_human": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
 }
 
 # Per-model micro-batch, chosen to keep peak VRAM < 12 GB while maximizing GPU
