@@ -238,6 +238,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # ---- stage 3: benchmarks --------------------------------------------- #
     print("\n=== STAGE 3: recall + decode benchmarks ===")
+    import copy
     for kind in kinds:
         cfg = dict(CFGS[kind])
         model = build_model(kind, vocab, cfg).to(device)
@@ -246,10 +247,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             sd = torch.load(ckpt, map_location=device, weights_only=True)
             model.load_state_dict(sd["model"])
         model.eval()
-        results[kind]["mqar"] = bt.run_recall(model, device,
-                                              fine_tune=not args.fast, ft_steps=200)
-        results[kind]["variable_binding"] = bt.run_variable_binding(model, device)
-        results[kind]["needle"] = bt.run_needle(model, device)
+        # ---- clean-model evals FIRST ------------------------------------ #
+        # run_recall() fine-tunes the model IN PLACE on synthetic MQAR, which
+        # destroys its language-modelling ability.  So every eval that must see
+        # the *unmodified* trained model (decode, val ppl/bpb, generation,
+        # varbind, needle) runs before the fine-tune, and the fine-tune itself
+        # runs on a deepcopy so the original stays clean.
         results[kind]["decode"] = bt.run_decode(model, device, tokenizer)
         # token-prediction quality (fluency): held-out val perplexity/bpb
         if val_data is not None:
@@ -264,6 +267,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         results[kind]["gen_repetition"] = rep
         results[kind]["gen_sample"] = text
         print(f"    {kind} gen repetition={rep:.3f}", flush=True)
+        results[kind]["variable_binding"] = bt.run_variable_binding(model, device)
+        results[kind]["needle"] = bt.run_needle(model, device)
+        # recall on a COPY (fine-tuning mutates the weights)
+        ft_model = copy.deepcopy(model)
+        try:
+            results[kind]["mqar"] = bt.run_recall(ft_model, device,
+                                                  fine_tune=not args.fast, ft_steps=200)
+        finally:
+            del ft_model
         del model
         torch.cuda.empty_cache()
 
@@ -286,7 +298,12 @@ def _write_report(results, out):
     lines.append("")
     lines.append("| model | val ppl | val bpb | gen repetition |")
     lines.append("|---|---|---|---|")
-    for kind in MODEL_KINDS:
+    # include any evaluated kind (MODEL_KINDS order first, then any extras such
+    # as m5_eigrn_human that are not in the default training list)
+    report_kinds = [k for k in MODEL_KINDS if k in results] + [
+        k for k in results if k not in MODEL_KINDS
+    ]
+    for kind in report_kinds:
         r = results.get(kind)
         if r is None:
             continue
@@ -301,7 +318,7 @@ def _write_report(results, out):
     lines.append("")
     lines.append("| model | MQAR@256 | MQAR@1024 | MQAR@8192 | varbind | needle |")
     lines.append("|---|---|---|---|---|---|")
-    for kind in MODEL_KINDS:
+    for kind in report_kinds:
         r = results.get(kind)
         if r is None:
             continue
@@ -317,7 +334,7 @@ def _write_report(results, out):
     lines.append("")
     lines.append("| model | tok/s@8k | peak VRAM@8k (GB) |")
     lines.append("|---|---|---|")
-    for kind in MODEL_KINDS:
+    for kind in report_kinds:
         r = results.get(kind)
         if r is None:
             continue
@@ -328,7 +345,7 @@ def _write_report(results, out):
     lines.append("")
     lines.append("## Sample generations")
     lines.append("")
-    for kind in MODEL_KINDS:
+    for kind in report_kinds:
         r = results.get(kind)
         if r and r.get("gen_sample"):
             lines.append(f"**{kind}:** {r['gen_sample']}")
