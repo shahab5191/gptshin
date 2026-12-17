@@ -176,7 +176,11 @@ class EpisodicMemoryBank(nn.Module):
         # ---- compute a global monotonic step counter ------------------------ #
         # incremented each chunk to timestamp writes.
         self.chunk_size = chunk_size
-        self.register_buffer("step_counter", torch.zeros((), dtype=torch.long))
+        # Runtime-only global chunk counter (never saved/loaded): it just needs
+        # to be monotonic within a forward pass for temporal grounding.
+        self.register_buffer(
+            "step_counter", torch.zeros((), dtype=torch.long), persistent=False
+        )
 
         # ---- thresholded read: similarity-gated co-activation --------------- #
         # If set, reads pass ALL slots whose score exceeds read_threshold
