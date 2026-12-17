@@ -57,7 +57,7 @@ Design notes
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 import torch
@@ -108,7 +108,23 @@ class EIGRNConfig:
     use_fused_scan: bool = True  # use the Triton fused_scan kernel for the recurrence
     grad_checkpointing: bool = False  # recompute FFN activations to save VRAM
     use_memory: bool = True  # False -> ablate the episodic index (recurrence only)
-    dense: bool = False  # True -> routing mask forced to all-ones (no sparsity; M4 baseline only)
+    dense: bool = (
+        False  # True -> routing mask forced to all-ones (no sparsity; M4 baseline only)
+    )
+    # ---- human-like episodic memory extensions (all additive, off by default) #
+    # temporal_memory: per-slot timestamp + learned relative-time phi(dt) score so
+    #   retrieval is "content-similar AND temporally-appropriate".
+    # read_threshold: if set, reads co-activate ALL slots whose score exceeds this
+    #   (adaptive count) instead of a fixed top_r -- parallel graded co-activation.
+    # write_topk / write_threshold: surprise-gated top-k write (store several real
+    #   novel events per chunk; drop boring chunks below the surprise gate).
+    # coactivate: additive output = U_current + gain(conf)*U_memory (graded memory
+    #   co-activation) instead of the single beta-blended hard route.
+    temporal_memory: bool = False
+    read_threshold: float | None = None
+    write_topk: int = 1
+    write_threshold: float = 0.0
+    coactivate: bool = False
     rho_target: float = 0.25
     lambda_sparse: float = 0.1
     lambda_aux: float = 0.05
@@ -116,7 +132,7 @@ class EIGRNConfig:
     eta: float = 0.3
     # Reserved / optional fields (not required by the benchmark contract).
     max_seq_len: int = 8192  # reserved for a (currently unused) position embedding
-    ffn_mult: int = 4        # SwiGLU hidden dimension = ffn_mult * d_model
+    ffn_mult: int = 4  # SwiGLU hidden dimension = ffn_mult * d_model
     tie_embeddings: bool = True  # share the output head with the input embedding
 
     def __post_init__(self) -> None:
@@ -205,9 +221,9 @@ class _BlockStats:
     """
 
     p_soft: torch.Tensor  # (B, T, G) soft blended gate probability
-    m_eff: torch.Tensor   # (B, T, G) hard binary mask (STE forward value)
-    cos: torch.Tensor     # (B, T)    cosine(Q, matched key)
-    conf: torch.Tensor    # (B, T)    1 - surprise  (match confidence)
+    m_eff: torch.Tensor  # (B, T, G) hard binary mask (STE forward value)
+    cos: torch.Tensor  # (B, T)    cosine(Q, matched key)
+    conf: torch.Tensor  # (B, T)    1 - surprise  (match confidence)
 
 
 class EIGRNBlock(nn.Module):
@@ -230,14 +246,15 @@ class EIGRNBlock(nn.Module):
         self.dense = cfg.dense
         self.d_model = D
         self.d_k = d_k
+        self.coactivate = getattr(cfg, "coactivate", False)
 
         # Projections (parallelized over T by the caller).
-        self.W_u = nn.Linear(D, D, bias=False)      # candidate
-        self.W_a = nn.Linear(D, D, bias=False)      # forget gate logits
-        self.W_q = nn.Linear(D, d_k, bias=False)    # -> d_k query
-        self.W_k = nn.Linear(D, d_k, bias=False)    # -> d_k key (K_in)
-        self.W_c = nn.Linear(D, G, bias=True)       # -> P_tok
-        self.W_beta = nn.Linear(D, G, bias=True)    # -> beta (fusion weight)
+        self.W_u = nn.Linear(D, D, bias=False)  # candidate
+        self.W_a = nn.Linear(D, D, bias=False)  # forget gate logits
+        self.W_q = nn.Linear(D, d_k, bias=False)  # -> d_k query
+        self.W_k = nn.Linear(D, d_k, bias=False)  # -> d_k key (K_in)
+        self.W_c = nn.Linear(D, G, bias=True)  # -> P_tok
+        self.W_beta = nn.Linear(D, G, bias=True)  # -> beta (fusion weight)
 
         self.norm1 = RMSNorm(D)
         self.norm2 = RMSNorm(D)
@@ -257,6 +274,11 @@ class EIGRNBlock(nn.Module):
             gamma=cfg.gamma,
             eta=cfg.eta,
             lambda_age=cfg.lambda_age,
+            temporal=getattr(cfg, "temporal_memory", False),
+            read_threshold=getattr(cfg, "read_threshold", None),
+            write_topk=getattr(cfg, "write_topk", 1),
+            write_threshold=getattr(cfg, "write_threshold", 0.0),
+            chunk_size=cfg.chunk_size,
         )
         self.controller = CircuitController(d_model=D, g_blocks=G, tau=cfg.tau)
 
@@ -302,10 +324,10 @@ class EIGRNBlock(nn.Module):
         z = self.norm1(x)
 
         # Projections over the whole sequence (O(T) parallel).
-        U = self.W_u(z)                     # (B,T,D)
-        A = torch.sigmoid(self.W_a(z))      # (B,T,D) forget gate in (0,1)
-        Q = _rms_norm(self.W_q(z))          # (B,T,d_k)
-        K_in = _rms_norm(self.W_k(z))       # (B,T,d_k)
+        U = self.W_u(z)  # (B,T,D)
+        A = torch.sigmoid(self.W_a(z))  # (B,T,D) forget gate in (0,1)
+        Q = _rms_norm(self.W_q(z))  # (B,T,d_k)
+        K_in = _rms_norm(self.W_k(z))  # (B,T,d_k)
         P_tok = torch.sigmoid(self.W_c(z))  # (B,T,G)
         beta = torch.sigmoid(self.W_beta(z))  # (B,T,G)
 
@@ -322,7 +344,7 @@ class EIGRNBlock(nn.Module):
             c0 = s * C
             c1 = min(c0 + C, T)
 
-            x_s = z[:, c0:c1]          # (B,Cs,D) controller features
+            x_s = z[:, c0:c1]  # (B,Cs,D) controller features
             U_s = U[:, c0:c1]
             A_s = A[:, c0:c1]
             Q_s = Q[:, c0:c1]
@@ -332,22 +354,24 @@ class EIGRNBlock(nn.Module):
 
             # ---- episodic read ----------------------------------------- #
             if self.use_memory:
-                logits_s = self.memory._read_raw(Q_s, mem)      # (B,Cs,N)
+                logits_s = self.memory._read_raw(Q_s, mem)  # (B,Cs,N)
                 W_s, P_mem_s = self.memory.read_chunk(Q_s, mem)  # (B,Cs,N)/(B,Cs,G)
-                surprise_s = self.memory.surprise(logits_s)     # (B,Cs)
-                keys_read = mem.keys                            # (B,N,d_k) pre-update
+                surprise_s = self.memory.surprise(logits_s)  # (B,Cs)
+                keys_read = mem.keys  # (B,N,d_k) pre-update
             else:
                 # M3/M4 ablation: no episodic index.  P_mem is identically zero
                 # (empty memory), so the gate reduces to token-driven routing.
                 logits_s = None
                 W_s = None
-                P_mem_s = torch.zeros_like(Pt_s)                # (B,Cs,G)
-                surprise_s = torch.ones(Pt_s.shape[0], Pt_s.shape[1], device=Pt_s.device)
+                P_mem_s = torch.zeros_like(Pt_s)  # (B,Cs,G)
+                surprise_s = torch.ones(
+                    Pt_s.shape[0], Pt_s.shape[1], device=Pt_s.device
+                )
                 keys_read = None
 
             # ---- gate fusion & STE routing ----------------------------- #
             # Soft blended probability (spec §3.2): beta weights token vs memory.
-            P_s = beta_s * Pt_s + (1.0 - beta_s) * P_mem_s          # (B,Cs,G)
+            P_s = beta_s * Pt_s + (1.0 - beta_s) * P_mem_s  # (B,Cs,G)
             if self.dense:
                 # M4 "dense" baseline: routing mask forced to all-ones (no
                 # sparsity).  Keeps params for parameter-matching; disables the
@@ -355,20 +379,38 @@ class EIGRNBlock(nn.Module):
                 m_tilde_s = torch.ones_like(U_s)
                 m_eff_s = torch.ones_like(P_s)
             else:
-                m_eff_s, m_tilde_s = self.controller(P_s)  # hard mask 1[P_s>tau] + D-mask
+                m_eff_s, m_tilde_s = self.controller(
+                    P_s
+                )  # hard mask 1[P_s>tau] + D-mask
 
             # ---- masked recurrence (chunkwise dual form) --------------- #
-            U_tilde_s = U_s * m_tilde_s                     # (B,Cs,D)
-            b_s = (1.0 - A_s) * U_tilde_s                   # (B,Cs,D)
+            if self.coactivate and self.use_memory:
+                # Human-like graded co-activation:
+                #   output = U_current + gain(conf) * U_memory
+                # where U_current is the CURRENT token's own routing and
+                # U_memory is the memory-retrieved routing, fired additively at
+                # an amplitude proportional to retrieval confidence
+                # (1 - surprise).  Replaces the single beta-blended hard route
+                # with graded parallel co-activation of both paths.
+                _, m_tok_exp = self.controller(Pt_s)     # token-only mask (B,Cs,D)
+                _, m_mem_exp = self.controller(P_mem_s)  # memory-only mask (B,Cs,D)
+                conf_s_here = (1.0 - surprise_s).clamp(0.0, 1.0)  # (B,Cs)
+                gain = conf_s_here.unsqueeze(-1)          # (B,Cs,1)
+                U_current = U_s * m_tok_exp               # current path
+                U_memory = U_s * m_mem_exp                # remembered path
+                U_tilde_s = U_current + gain * U_memory   # additive co-activation
+            else:
+                U_tilde_s = U_s * m_tilde_s  # (B,Cs,D)
+            b_s = (1.0 - A_s) * U_tilde_s  # (B,Cs,D)
             scan_fn = fused_scan if self.use_fused_scan else parallel_scan
-            H_s = scan_fn(A_s, b_s, h)                      # (B,Cs,D)
-            h = H_s[:, -1]                                  # (B,D) carry
+            H_s = scan_fn(A_s, b_s, h)  # (B,Cs,D)
+            h = H_s[:, -1]  # (B,D) carry
 
             # ---- key alignment (pre-update matched key) ---------------- #
             if self.use_memory:
                 K_matched = torch.einsum("bcn,bnd->bcd", W_s, keys_read)  # (B,Cs,d_k)
-                cos_s = _cosine(Q_s, K_matched)                 # (B,Cs)
-                conf_s = (1.0 - surprise_s)                     # (B,Cs)
+                cos_s = _cosine(Q_s, K_matched)  # (B,Cs)
+                conf_s = 1.0 - surprise_s  # (B,Cs)
             else:
                 cos_s = torch.zeros(Pt_s.shape[0], Pt_s.shape[1], device=Pt_s.device)
                 conf_s = torch.zeros_like(cos_s)
@@ -431,7 +473,7 @@ class EIGRN(nn.Module):
         # nn.Embedding init is N(0, 1) (matrix norm ~ sqrt(V*D) ~ 4096), which
         # makes the untrained logits explode to logsumexp ~ 680 (CE ~ 680) and
         # destabilises training.  Stage 7 used std = D**-0.5; we match that.
-        nn.init.normal_(self.embed.weight, std=cfg.d_model ** -0.5)
+        nn.init.normal_(self.embed.weight, std=cfg.d_model**-0.5)
         self.blocks = nn.ModuleList([EIGRNBlock(cfg) for _ in range(cfg.n_layers)])
         self.norm = RMSNorm(cfg.d_model)
         # Tied output head (stage7-style): decode the final hidden vector by
@@ -533,9 +575,7 @@ class EIGRN(nn.Module):
         self._record_sparsity(active_frac)
         return logits, aux
 
-    def prefill(
-        self, input_ids: torch.Tensor
-    ) -> Tuple[torch.Tensor, List[LayerState]]:
+    def prefill(self, input_ids: torch.Tensor) -> Tuple[torch.Tensor, List[LayerState]]:
         """Process a prompt and return logits + resume states."""
         logits, states, _, active_frac = self._core_forward(input_ids, None)
         self._record_sparsity(active_frac)

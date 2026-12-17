@@ -78,6 +78,7 @@ class MemoryState:
     keys: torch.Tensor  # (B, N, d_k)
     masks: torch.Tensor  # (B, N, G)
     ages: torch.Tensor  # (B, N)
+    timestamps: torch.Tensor | None = None  # (B, N) global write time, or None
 
     def detach(self) -> "MemoryState":
         """Return a copy of this state detached from autograd.
@@ -89,6 +90,7 @@ class MemoryState:
             keys=self.keys.detach(),
             masks=self.masks.detach(),
             ages=self.ages.detach(),
+            timestamps=self.timestamps.detach() if self.timestamps is not None else None,
         )
 
     def to(self, device: torch.device | str) -> "MemoryState":
@@ -96,6 +98,7 @@ class MemoryState:
             keys=self.keys.to(device),
             masks=self.masks.to(device),
             ages=self.ages.to(device),
+            timestamps=self.timestamps.to(device) if self.timestamps is not None else None,
         )
 
 
@@ -138,6 +141,11 @@ class EpisodicMemoryBank(nn.Module):
         eta: float = 0.3,
         lambda_age: float = 1e-3,
         eps_hit: float = 1e-3,
+        temporal: bool = False,
+        read_threshold: float | None = None,
+        write_topk: int = 1,
+        write_threshold: float = 0.0,
+        chunk_size: int = 256,
     ) -> None:
         super().__init__()
         self.n_slots = n_slots
@@ -148,6 +156,38 @@ class EpisodicMemoryBank(nn.Module):
         self.eta = eta
         self.lambda_age = lambda_age
         self.eps_hit = eps_hit
+
+        # ---- temporal grounding: learned relative-time scorer -------------- #
+        # phi(dt) is added to the content logits so retrieval becomes
+        # "content-similar AND temporally appropriate".  Content addressing
+        # stays pure (q@K^T); time is a separate additive term over the
+        # relative age dt = t_now - t_slot.
+        self.temporal = temporal
+        if temporal:
+            # 1-hidden-layer MLP: relative age (log-scaled inside forward) -> score.
+            self.phi = nn.Sequential(
+                nn.Linear(1, 16),
+                nn.GELU(),
+                nn.Linear(16, 1),
+            )
+        else:
+            self.phi = None
+
+        # ---- compute a global monotonic step counter ------------------------ #
+        # incremented each chunk to timestamp writes.
+        self.chunk_size = chunk_size
+        self.register_buffer("step_counter", torch.zeros((), dtype=torch.long))
+
+        # ---- thresholded read: similarity-gated co-activation --------------- #
+        # If set, reads pass ALL slots whose score exceeds read_threshold
+        # (adaptive count) instead of a fixed top_r.  Otherwise top_r sparse.
+        self.read_threshold = read_threshold
+
+        # ---- surprise-gated top-k write ------------------------------------ #
+        # write_topk: how many most-surprising tokens per chunk may be stored.
+        # write_threshold: only store a candidate if surprise > threshold.
+        self.write_topk = write_topk
+        self.write_threshold = write_threshold
 
     # ------------------------------------------------------------------ #
     # State construction
@@ -174,7 +214,14 @@ class EpisodicMemoryBank(nn.Module):
         ages = torch.arange(
             self.n_slots, device=device, dtype=torch.float32
         ).expand(batch_size, -1).contiguous()
-        return MemoryState(keys=keys, masks=masks, ages=ages)
+        timestamps = None
+        if self.temporal:
+            # slots start "infinitely old" (large negative time) so empty slots
+            # are never temporally preferred; written slots get stamped positive.
+            timestamps = torch.full(
+                (batch_size, self.n_slots), -1e6, device=device, dtype=torch.float32
+            )
+        return MemoryState(keys=keys, masks=masks, ages=ages, timestamps=timestamps)
 
     # ------------------------------------------------------------------ #
     # Forward: read
@@ -183,11 +230,25 @@ class EpisodicMemoryBank(nn.Module):
         r"""Compute raw read logits ``(B, C, N)`` from queries ``q``.
 
         ``logits = q @ K^T / sqrt(d_k) - lambda_age * age``
+
+        When ``temporal`` is enabled, a learned relative-time term ``phi(dt)``
+        is added (``dt = t_now - t_slot``), so retrieval is content-similar AND
+        temporally-appropriate, without contaminating the content match.
+
+        ``read_threshold`` (if set) is applied by ``top_r_weights``.
         """
         K, ages = state.keys, state.ages  # (B,N,d_k), (B,N)
         sim = torch.einsum("bcd,bnd->bcn", q, K) / (self.d_k ** 0.5)
         age_penalty = self.lambda_age * ages[:, None, :]  # (B,1,N)
-        return sim - age_penalty
+        logits = sim - age_penalty
+        if self.temporal and state.timestamps is not None:
+            t_now = self.step_counter.float()  # current chunk index
+            ts = state.timestamps[:, None, :]  # (B,1,N)
+            dt = (t_now - ts).unsqueeze(-1)  # (B,1,N,1)
+            feat = torch.log1p(dt.clamp(min=0.0))  # log-relative-age feature
+            time_score = self.phi(feat).squeeze(-1)  # (B,1,N)
+            logits = logits + time_score
+        return logits
 
     def top_r_weights(self, logits: torch.Tensor) -> torch.Tensor:
         r"""Sparse ``top_r`` softmax over the last dimension.
@@ -195,8 +256,22 @@ class EpisodicMemoryBank(nn.Module):
         Masks all but the ``top_r`` largest logits to ``-inf`` before the
         softmax, so exactly ``top_r`` slots receive mass (fewer if the
         number of slots is smaller).
+
+        When ``self.read_threshold`` is set, instead masks all logits below a
+        score threshold to ``-inf`` (adaptive count: however many slots are
+        genuinely similar contribute, in parallel, at similarity-weighted
+        amplitude), and returns both the sparse weights and the number of
+        surviving slots (for the thresholded co-activation reading).
         """
         B, C, N = logits.shape
+        if self.read_threshold is not None:
+            # similarity-gated co-activation: keep every slot above threshold
+            masked = torch.where(
+                logits >= self.read_threshold,
+                logits,
+                torch.full_like(logits, float("-inf")),
+            )
+            return torch.softmax(masked, dim=-1)
         k = min(self.top_r, N)
         vals, _ = torch.topk(logits, k, dim=-1)
         keep = vals[..., -1:]  # k-th largest value (broadcast threshold)
@@ -301,43 +376,78 @@ class EpisodicMemoryBank(nn.Module):
         hit = w_slot > self.eps_hit  # (B,N)
         age_next = torch.where(hit, torch.zeros_like(age_next), age_next)
 
-        # ---- 3. Novelty insertion (LRU overwrite) --------------------- #
+        # ---- 3. Novelty insertion (surprise-gated top-k, LRU overwrite) ---- #
         keys = K_upd
         masks = M_upd
         ages = age_next
+        timestamps = state.timestamps
 
         if C > 0:
-            # Candidate token per batch: highest surprise within the chunk.
-            # High surprise => the memory failed to explain this token.
-            # Tie-break by recency if several tokens are equally surprising,
-            # but here we simply take the argmax surprise.
-            cand_idx = surprise.argmax(dim=1)  # (B,)
+            # Candidate tokens per batch: the most surprising within the chunk,
+            # filtered by a surprise threshold.  High surprise => the memory
+            # failed to explain this token (genuinely novel -> worth storing).
+            # With top_k/threshold we keep several *real* events instead of only
+            # the single argmax, and drop boring chunks (nothing above threshold)
+            # so low-value content never pollutes the bank.
             b_idx = torch.arange(k_in.shape[0], device=k_in.device)
-            k_star = _rms_norm(k_in[b_idx, cand_idx])  # (B,d_k)
-            m_star = m_eff[b_idx, cand_idx]            # (B,G)
+            if self.write_topk > 1 or self.write_threshold > 0.0:
+                # gather the top-k surprising token positions per batch
+                kk = min(self.write_topk, surprise.shape[1])
+                top_vals, top_idx = torch.topk(surprise, kk, dim=1)  # (B, kk)
+                cand_idx = top_idx  # (B, kk) candidate positions
+                keep_mask = top_vals > self.write_threshold  # (B, kk)
+            else:
+                cand_idx = surprise.argmax(dim=1, keepdim=True)  # (B, 1)
+                if self.write_threshold > 0.0:
+                    keep_mask = surprise.gather(1, cand_idx) > self.write_threshold
+                else:
+                    keep_mask = torch.ones_like(cand_idx, dtype=torch.bool)
 
-            # Overwrite the *oldest* slot (argmax age) for every batch item.
-            # Functional / out-of-place scatter: clone the buffers, then use
-            # ``index_put_`` only on the freshly-cloned copies (never on a
-            # tensor that still participates in autograd).  Cast the inserted
-            # values to the destination dtype so a bf16 forward works under
-            # ``torch.autocast`` (the memory buffers are stored in fp32).
-            oldest = ages.argmax(dim=1)  # (B,)
+            n_cand = cand_idx.shape[1]
+            # multi-slot eviction: the n_cand oldest slots per batch
+            oldest_full = torch.topk(ages, n_cand, dim=1, largest=True).indices  # (B, n_cand)
+
             keys = keys.clone()
             masks = masks.clone()
             ages = ages.clone()
+            if timestamps is not None:
+                timestamps = timestamps.clone()
 
-            keys = keys.index_put(
-                (b_idx, oldest), k_star.to(keys.dtype)
-            )
-            masks = masks.index_put(
-                (b_idx, oldest), m_star.to(masks.dtype)
-            )
-            ages = ages.index_put(
-                (b_idx, oldest), torch.zeros_like(ages[b_idx, oldest])
-            )
+            t_now = self.step_counter.float() + 1.0  # current chunk index
+            for j in range(n_cand):
+                sel = keep_mask[:, j]  # (B,) whether to write this candidate
+                if not bool(sel.any()):
+                    continue
+                pos = cand_idx[:, j]  # (B,) token position within chunk
+                k_star = _rms_norm(k_in[b_idx, pos])  # (B,d_k)
+                m_star = m_eff[b_idx, pos]            # (B,G)
+                evict = oldest_full[:, j]             # (B,) slot to overwrite
+                # keep original slot content where sel is False
+                k_star = torch.where(sel.unsqueeze(-1), k_star, keys[b_idx, evict])
+                m_star = torch.where(sel.unsqueeze(-1), m_star, masks[b_idx, evict])
+                keys = keys.index_put((b_idx, evict), k_star.to(keys.dtype))
+                masks = masks.index_put((b_idx, evict), m_star.to(masks.dtype))
+                ages = ages.index_put(
+                    (b_idx, evict),
+                    torch.where(sel, torch.zeros_like(ages[b_idx, evict]),
+                                ages[b_idx, evict]),
+                )
+                if timestamps is not None:
+                    t_star = torch.where(
+                        sel,
+                        t_now.expand_as(evict),
+                        timestamps[b_idx, evict],
+                    )
+                    timestamps = timestamps.index_put(
+                        (b_idx, evict), t_star.to(timestamps.dtype)
+                    )
 
-        return MemoryState(keys=keys, masks=masks, ages=ages)
+        # advance the global chunk counter (for temporal grounding)
+        self.step_counter += 1
+
+        return MemoryState(
+            keys=keys, masks=masks, ages=ages, timestamps=timestamps
+        )
 
 
 class CircuitController(nn.Module):
