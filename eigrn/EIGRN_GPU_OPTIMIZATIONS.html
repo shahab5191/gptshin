@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EIGRN GPU Optimizations — A Plain-English Guide</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --panel2: #273449;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --code-bg: #0b1120;
+    --border: #334155;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.65;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 48px 24px 96px; }
+  h1 { font-size: 2.1rem; line-height: 1.2; margin: 0 0 8px; }
+  h1 .sub { display:block; color: var(--muted); font-size: 1.05rem; font-weight: 400; margin-top: 6px; }
+  h2 { font-size: 1.5rem; margin-top: 48px; border-bottom: 2px solid var(--border); padding-bottom: 8px; }
+  h3 { font-size: 1.15rem; margin-top: 28px; color: var(--accent); }
+  p, li { color: var(--text); }
+  .muted { color: var(--muted); }
+  .lead { font-size: 1.12rem; color: var(--text); }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px 24px;
+    margin: 18px 0;
+  }
+  .card h4 { margin: 0 0 8px; font-size: 1.05rem; }
+  .pill {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .pill.red { background: rgba(248,113,113,.15); color: var(--red); }
+  .pill.amber { background: rgba(251,191,36,.15); color: var(--amber); }
+  .pill.green { background: rgba(52,211,153,.15); color: var(--green); }
+  .pill.blue { background: rgba(56,189,248,.15); color: var(--accent); }
+  pre {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    font-family: "SF Mono", "Fira Code", Consolas, monospace;
+    font-size: 0.85rem;
+    line-height: 1.5;
+  }
+  code {
+    background: var(--panel2);
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-family: "SF Mono", "Fira Code", Consolas, monospace;
+    font-size: 0.9em;
+  }
+  pre code { background: none; padding: 0; }
+  .note {
+    border-left: 4px solid var(--accent);
+    background: var(--panel2);
+    padding: 12px 16px;
+    border-radius: 0 8px 8px 0;
+    margin: 16px 0;
+  }
+  .analogy {
+    border-left: 4px solid var(--green);
+    background: rgba(52,211,153,.07);
+    padding: 12px 16px;
+    border-radius: 0 8px 8px 0;
+    margin: 16px 0;
+  }
+  .analogy .who { color: var(--green); font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 0.92rem; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 0.75rem; letter-spacing: 0.05em; }
+  .toc { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; }
+  .toc a { color: var(--accent); text-decoration: none; }
+  .toc a:hover { text-decoration: underline; }
+  .toc ol { margin: 8px 0 0; padding-left: 20px; }
+  .kbd { background: var(--panel2); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 6px; padding: 1px 8px; font-family: monospace; font-size: 0.82em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>Making EIGRN Faster on the GPU
+  <span class="sub">A plain-English guide to three optimizations — what a "fused" operation is, what LRU means, and how it all comes together.</span>
+</h1>
+
+<p class="lead">The EIGRN sequence model has an <strong>episodic memory</strong> that helps it recall long-range context. Right now it runs at roughly 22–28 thousand tokens per second. This page explains three optimizations that make it faster — and, more importantly, explains <em>why</em> they work, in plain English.</p>
+
+<div class="toc">
+  <strong>Contents</strong>
+  <ol>
+    <li><a href="#basics">The basics you need first</a></li>
+    <li><a href="#opt1">Optimization #1 — Fused read: "read" the memory in one shot</a></li>
+    <li><a href="#opt2">Optimization #2 — Vectorized LRU write: stop writing one-at-a-time</a></li>
+    <li><a href="#opt4">Optimization #4 — Cheap "surprise": a free numerical shortcut</a></li>
+    <li><a href="#why-not-transformer">Why we can't just "do everything in parallel like a transformer"</a></li>
+    <li><a href="#summary">Summary table</a></li>
+  </ol>
+</div>
+
+<h2 id="basics">1. The basics you need first</h2>
+
+<div class="card">
+  <h4>What is a "GPU kernel"?</h4>
+  <p>A GPU is a machine with thousands of tiny workers (cores) that all do the <strong>same operation</strong> on <strong>different pieces of data</strong> at once. A <em>kernel</em> is one instruction to the GPU: "everyone, compute this one thing on your slice of data."</p>
+  <p>The catch: every time the program asks the GPU to do something new — a new kernel — there's a little bit of <strong>overhead</strong> (setting up, shipping data, waiting). Doing one big job is far faster than doing a thousand tiny jobs, even if the total amount of work is the same.</p>
+</div>
+
+<div class="card">
+  <h4>What does "fused" mean?</h4>
+  <p><strong>Fusing</strong> = combining several small operations into <strong>one</strong> operation, so the GPU does it in a single pass instead of launching several separate kernels.</p>
+  <div class="analogy">
+    <span class="who">Kitchen analogy:</span> If a recipe says "chop the onions, then chop the carrots, then chop the celery," doing them one after another means three separate trips to the cutting board. <em>Fusing</em> is putting them all on one board and chopping them in a single efficient session — same result, fewer wasted motions.
+  </div>
+  <p>Fused operations are faster because they remove the overhead of starting and stopping many small jobs.</p>
+</div>
+
+<div class="card">
+  <h4>What is "LRU" (Least-Recently-Used)?</h4>
+  <p>EIGRN's memory is a <strong>fixed-size bank of slots</strong> (like a shelf with a limited number of spots — say 128 of them). When it encounters something new and surprising, it wants to write that memory into a slot. But if all 128 slots are full, it has to <strong>evict</strong> something to make room.</p>
+  <p><strong>LRU — "Least Recently Used"</strong> — is the rule for deciding <em>what</em> to evict: <strong>overwrite the slot that hasn't been used for the longest time</strong>.</p>
+  <div class="analogy">
+    <span class="who">Fridge analogy:</span> Your fridge has limited space. When you buy new groceries and it's full, you throw out whatever has been sitting there untouched the longest — the oldest leftovers — to make room. LRU is exactly that: out with the stalest, in with the new.
+  </div>
+  <p>In the code, every slot has an <strong>"age"</strong> counter. Each time a slot is read ("hit"), its age resets to zero. The slot with the <strong>largest age</strong> is the one that gets overwritten next. That's "LRU eviction."</p>
+</div>
+
+<div class="card">
+  <h4>What is the "surprise" signal?</h4>
+  <p>When EIGRN sees a new token, it asks its memory: <em>"have I seen anything like this before?"</em> The memory scores every stored slot by similarity to the current input.</p>
+  <ul>
+    <li>If some slot matches <strong>very well</strong>, the model is <strong>not surprised</strong> — "I've seen this, I understand it."</li>
+    <li>If nothing matches, the model is <strong>very surprised</strong> — "this is brand new!"</li>
+  </ul>
+  <p><strong>Surprise is a novelty detector.</strong> High surprise → "this is worth <em>remembering</em> (writing to memory)." Low surprise → "I already know this."</p>
+</div>
+
+<h2 id="opt1">2. Optimization #1 — Fused read <span class="pill green">biggest win</span></h2>
+
+<div class="card">
+  <h4>The problem</h4>
+  <p>Reading the memory currently happens as <strong>several separate steps</strong>, each a separate GPU kernel:</p>
+  <ol>
+    <li>Compute the similarity score of the query against every memory slot (<code>q @ K^T</code> — a big matrix multiply).</li>
+    <li>Turn those scores into weights (a <code>softmax</code>).</li>
+    <li>Compute the "surprise" (another <code>softmax</code> + a <code>max</code>).</li>
+    <li>Combine the weights with stored masks (another matrix multiply).</li>
+  </ol>
+  <p>That's <strong>4+ separate trips to the GPU</strong> for a single "read the memory" operation — and it happens <em>every chunk</em>, for <em>every layer</em>.</p>
+</div>
+
+<div class="card">
+  <h4>The fix — and the funny part</h4>
+  <p>The codebase <strong>already contains a fused version of all these steps</strong> (in a file called <code>fused_memory.py</code>) — it just was never actually wired into the model! The model kept calling the slow, step-by-step path instead.</p>
+  <p>Optimization #1 is to <strong>connect the already-written fast path</strong>: do the read in <strong>one or two fused kernels</strong> instead of four+.</p>
+  <pre><code># The slow way (what the model was doing):
+similarity = matmul(query, keys)     # kernel 1
+weights    = softmax(similarity)     # kernel 2
+surprise   = 1 - max(softmax(...))   # kernel 3
+result     = matmul(weights, masks)  # kernel 4
+
+# The fast way (fused — one pass):
+W, P_mem, surprise, new_state = fused_read_update(query, keys, ...)  # ~1-2 kernels</code></pre>
+  <p>Same numbers come out, but with far less overhead.</p>
+</div>
+
+<h2 id="opt2">3. Optimization #2 — Vectorized write <span class="pill amber">removes a big stall</span></h2>
+
+<div class="card">
+  <h4>The problem: a Python loop with a hidden "phone call home"</h4>
+  <p>Writing to memory (the LRU eviction we described) was implemented as a <strong>Python <code>for</code> loop</strong>, where each candidate memory is written one at a time. Worse, inside that loop there was a line like:</p>
+  <pre><code>if not bool(sel.any()):   # &lt;-- asks the GPU "is ANY value true?"
+    continue              #     and WAITS for the answer</code></pre>
+  <p>That <code>sel.any()</code> is sneaky: it forces the CPU to <strong>stop and wait</strong> for the GPU to finish and report back. This "device ↔ host sync" is like a worker stopping mid-task to make a phone call and waiting on hold every single time.</p>
+  <div class="analogy">
+    <span class="who">Assembly-line analogy:</span> A worker on an assembly line is supposed to keep attaching parts. But after every part, they stop, walk to the manager's office, and ask "is there anything to do?" before walking back. The actual work is fast — the constant back-and-forth is what wastes time.
+  </div>
+</div>
+
+<div class="card">
+  <h4>The fix: do it all at once (vectorize)</h4>
+  <p>Instead of a loop that writes memories one-by-one (each with a phone-call home), we write <strong>all of them in a single batched operation</strong>. The GPU handles the whole batch in one shot, and the "should I actually write this one?" decision is done with a <strong>mask</strong> (a parallel "yes/no" for every slot simultaneously) instead of a stop-and-ask.</p>
+  <pre><code># Slow: loop + sync
+for j in range(n_candidates):
+    if bool(select[j].any()):          # stop, phone home
+        memory.write(slot[j], val[j])  # one at a time
+
+# Fast: one vectorized, masked scatter
+memory.index_put(
+    indices,
+    torch.where(select_mask, new_values, old_values)   # all at once, no sync
+)</code></pre>
+  <p>This removes the stop-and-wait, and lets the GPU do the whole write in a single efficient pass.</p>
+</div>
+
+<h2 id="opt4">4. Optimization #4 — Cheap surprise <span class="pill blue">free win</span></h2>
+
+<div class="card">
+  <h4>The problem: computing a huge thing we only need a tiny piece of</h4>
+  <p>To compute "surprise," the code was doing a <strong>full softmax over all 128 memory slots</strong> for <em>every</em> token — materializing an entire <code>(batch × tokens × 128)</code> array of probabilities — only to then throw away all of it except the single largest value.</p>
+  <pre><code># Slow: build the whole probability table, then extract one number
+probs    = softmax(logits)          # a big table: B x T x 128 numbers
+surprise = 1 - probs.max()          # ...then keep only the single biggest one</code></pre>
+</div>
+
+<div class="card">
+  <h4>The fix: a mathematical shortcut (same answer, no big table)</h4>
+  <p>It turns out you don't need to build the whole table. Because <code>softmax</code> is <em>monotonic</em> (bigger input → bigger output), the biggest softmax value corresponds to the biggest input, and you can compute it using just two small <strong>reductions</strong> (a <code>max</code> and a <code>logsumexp</code>):</p>
+  <pre><code># Fast: two small reductions, no big table
+m        = logits.max()                    # the single largest score
+lse      = logsumexp(logits)               # one summary number
+surprise = 1 - exp(m - lse)                # exactly equals 1 - max(softmax)</code></pre>
+  <div class="analogy">
+    <span class="who">Exam-grading analogy:</span> To find the highest score in a class, you don't need to write every student's final grade on a giant poster and then read the poster. You can just scan the list once and remember the max. Same answer, much less work.
+  </div>
+  <p>This is <strong>mathematically identical</strong> — just avoids building and then discarding a big intermediate array.</p>
+</div>
+
+<h2 id="why-not-transformer">5. Why we can't just "do everything in parallel like a transformer"</h2>
+
+<div class="card">
+  <p>This is the natural question, and it has a precise answer.</p>
+  <p>A <strong>transformer</strong> looks at a whole sentence at once: every token can simultaneously "attend to" every other token in one giant matrix multiply. There's no ordering dependency between the tokens' attention computations, so it all parallelizes beautifully.</p>
+  <p>EIGRN is a <strong>recurrent</strong> model with a <strong>sequential dependency</strong>: the memory is <em>read</em> at each step, which changes what gets <em>written</em>, which changes what gets <em>read</em> at the next step, and so on. Later steps genuinely depend on the results of earlier steps.</p>
+  <div class="analogy">
+    <span class="who">Story analogy:</span> A transformer is like <em>editing</em> a whole page at once — you can mark up every line simultaneously. EIGRN is like <em>dictating</em> a story word by word — each new word depends on all the words you already said, so you can't "say the whole story in parallel." The order matters.
+  </div>
+  <p>So we <strong>cannot</strong> fully parallelize across time the way a transformer does. What we <em>can</em> do is:</p>
+  <ul>
+    <li><strong>Reduce overhead</strong> — do fewer, bigger GPU jobs (fusing).</li>
+    <li><strong>Remove stalls</strong> — stop the CPU↔GPU phone-calls (vectorizing).</li>
+    <li><strong>Avoid wasted work</strong> — don't build big tables we only read one number from.</li>
+  </ul>
+  <p>That's exactly what these three optimizations do — they make the inherently-sequential recurrence run as fast as it possibly can, even if we can never make it fully "one big parallel matmul" like a transformer.</p>
+</div>
+
+<h2 id="summary">6. Summary</h2>
+
+<table>
+  <thead>
+    <tr><th>Optimization</th><th>Plain-English meaning</th><th>Expected effect</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>#1 Fused read</strong></td>
+      <td>Read the memory in one shot instead of four+ separate trips</td>
+      <td><span class="pill green">~1.3–2× faster</span></td>
+    </tr>
+    <tr>
+      <td><strong>#2 Vectorized write</strong></td>
+      <td>Write all memories at once; stop the CPU↔GPU phone-calls</td>
+      <td><span class="pill amber">~1.2–1.5× faster</span></td>
+    </tr>
+    <tr>
+      <td><strong>#4 Cheap surprise</strong></td>
+      <td>Compute surprise with two small reductions, not a big table</td>
+      <td><span class="pill blue">~5–15% faster</span></td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="note">
+  <strong>Key takeaway:</strong> The model isn't slow because the GPU is doing too much math. It's slow because of <strong>overhead</strong> — too many small jobs, too many "phone calls home," and wasted big computations where only a small answer was needed. These three fixes attack exactly that overhead.
+</div>
+
+<div class="muted" style="margin-top: 40px; font-size: 0.85rem;">
+  Generated for the EIGRN project. Self-contained — no external resources required.
+</div>
+
+</div>
+</body>
+</html>

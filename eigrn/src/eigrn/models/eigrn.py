@@ -72,6 +72,7 @@ from eigrn.layers.episodic_memory import (
 )
 from eigrn.ops.associative_scan import parallel_scan
 from eigrn.ops.fused_scan import fused_scan
+from eigrn.ops.fused_memory import fused_logits, fused_read_update
 
 __all__ = ["EIGRN", "EIGRNConfig", "LayerState"]
 
@@ -106,6 +107,7 @@ class EIGRNConfig:
     n_layers: int = 19
     chunk_size: int = 256
     use_fused_scan: bool = True  # use the Triton fused_scan kernel for the recurrence
+    use_fused_memory: bool = True  # use the fused read+surprise+update path for memory
     grad_checkpointing: bool = False  # recompute FFN activations to save VRAM
     use_memory: bool = True  # False -> ablate the episodic index (recurrence only)
     dense: bool = (
@@ -247,7 +249,10 @@ class EIGRNBlock(nn.Module):
         self.d_model = D
         self.d_k = d_k
         self.coactivate = getattr(cfg, "coactivate", False)
-
+        # Fused memory read+surprise+update path.  Enabled only when none of the
+        # special memory extensions are active (see the feature-flag check at the
+        # top of ``forward``); otherwise we fall back to the reference path.
+        self.use_fused_memory = getattr(cfg, "use_fused_memory", True)
         # Projections (parallelized over T by the caller).
         self.W_u = nn.Linear(D, D, bias=False)  # candidate
         self.W_a = nn.Linear(D, D, bias=False)  # forget gate logits
@@ -334,6 +339,21 @@ class EIGRNBlock(nn.Module):
         h = h0
         mem: MemoryState = mem0
 
+        # Feature flag: the fused read+surprise+update path is only used when
+        # none of the special memory extensions are active.  temporal / read_threshold
+        # / write_topk>1 / write_threshold>0 / coactivate all change the read or
+        # write semantics in ways ``fused_read_update`` does not implement, so they
+        # fall back to the reference pure-PyTorch path (exact-equivalence guaranteed).
+        can_fuse = (
+            self.use_fused_memory
+            and self.use_memory
+            and not self.memory.temporal
+            and self.memory.read_threshold is None
+            and self.memory.write_topk == 1
+            and self.memory.write_threshold == 0.0
+            and not self.coactivate
+        )
+
         H_parts: List[torch.Tensor] = []
         p_soft_parts: List[torch.Tensor] = []
         m_eff_parts: List[torch.Tensor] = []
@@ -354,10 +374,25 @@ class EIGRNBlock(nn.Module):
 
             # ---- episodic read ----------------------------------------- #
             if self.use_memory:
-                logits_s = self.memory._read_raw(Q_s, mem)  # (B,Cs,N)
-                W_s, P_mem_s = self.memory.read_chunk(Q_s, mem)  # (B,Cs,N)/(B,Cs,G)
-                surprise_s = self.memory.surprise(logits_s)  # (B,Cs)
-                keys_read = mem.keys  # (B,N,d_k) pre-update
+                if can_fuse:
+                    # Fused read logits via the Triton q@K^T kernel (single
+                    # launch, no materialised sim/age-penalty intermediate).
+                    logits_s = fused_logits(
+                        Q_s,
+                        mem.keys,
+                        mem.ages,
+                        d_k=self.d_k,
+                        lambda_age=self.memory.lambda_age,
+                    )  # (B,Cs,N)
+                    W_s = self.memory.top_r_weights(logits_s)  # (B,Cs,N)
+                    P_mem_s = torch.einsum("bcn,bng->bcg", W_s, mem.masks)  # (B,Cs,G)
+                    surprise_s = self.memory.surprise(logits_s)  # (B,Cs)
+                    keys_read = mem.keys  # (B,N,d_k) pre-update
+                else:
+                    logits_s = self.memory._read_raw(Q_s, mem)  # (B,Cs,N)
+                    W_s, P_mem_s = self.memory.read_chunk(Q_s, mem)  # (B,Cs,N)/(B,Cs,G)
+                    surprise_s = self.memory.surprise(logits_s)  # (B,Cs)
+                    keys_read = mem.keys  # (B,N,d_k) pre-update
             else:
                 # M3/M4 ablation: no episodic index.  P_mem is identically zero
                 # (empty memory), so the gate reduces to token-driven routing.
@@ -436,8 +471,39 @@ class EIGRNBlock(nn.Module):
             # signature.
             if self.use_memory:
                 write_mask = Pt_s if self.coactivate else P_s
-                mem = self.memory.update_chunk(K_s, write_mask, W_s, surprise_s, mem)
-                mem = mem.detach()
+                if can_fuse:
+                    # Fused read+update.  ``fused_read_update`` re-derives the
+                    # read internally (the bank state ``mem`` is unchanged since
+                    # the read above, so its W/P_mem/surprise are identical to the
+                    # ones just computed) and returns the detached next state.
+                    # Pass the *soft* routing ``write_mask`` (= P_s here), NOT the
+                    # hard STE mask ``m_eff_s``, matching ``update_chunk`` exactly.
+                    _kw, _pm, _surp, new_state = fused_read_update(
+                        Q_s,
+                        K_s,
+                        write_mask,
+                        (mem.keys, mem.masks, mem.ages),
+                        n_slots=self.memory.n_slots,
+                        d_k=self.d_k,
+                        g_blocks=self.cfg.g_blocks,
+                        top_r=self.memory.top_r,
+                        gamma=self.memory.gamma,
+                        eta=self.memory.eta,
+                        lambda_age=self.memory.lambda_age,
+                        eps_hit=self.memory.eps_hit,
+                    )
+                    mem = MemoryState(
+                        keys=new_state[0],
+                        masks=new_state[1],
+                        ages=new_state[2],
+                        timestamps=None,
+                    )  # already detached inside fused_read_update
+                    # Preserve the reference's global chunk-counter advance (used
+                    # only for temporal grounding; a no-op here but kept consistent).
+                    self.memory.step_counter += 1
+                else:
+                    mem = self.memory.update_chunk(K_s, write_mask, W_s, surprise_s, mem)
+                    mem = mem.detach()
 
             H_parts.append(H_s)
             p_soft_parts.append(P_s)

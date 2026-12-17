@@ -248,9 +248,15 @@ class EpisodicMemoryBank(nn.Module):
         if self.temporal and state.timestamps is not None:
             t_now = self.step_counter.float()  # current chunk index
             ts = state.timestamps[:, None, :]  # (B,1,N)
-            dt = (t_now - ts).unsqueeze(-1)  # (B,1,N,1)
-            feat = torch.log1p(dt.clamp(min=0.0))  # log-relative-age feature
+            dt = (t_now - ts).clamp(min=0.0)  # (B,1,N) relative age, >= 0
+            # Empty (never-written) slots start at timestamp -1e6, so dt ~ 1e6:
+            # clamp to a bounded scale (in chunks) so log1p stays well-behaved.
+            dt = dt.clamp(max=1e6)
+            feat = torch.log1p(dt).unsqueeze(-1)  # (B,1,N,1)
             time_score = self.phi(feat).squeeze(-1)  # (B,1,N)
+            # Bound the temporal contribution so it can never dominate/explode
+            # the content logits before the softmax.
+            time_score = torch.tanh(time_score) * 4.0
             logits = logits + time_score
         return logits
 
@@ -275,7 +281,16 @@ class EpisodicMemoryBank(nn.Module):
                 logits,
                 torch.full_like(logits, float("-inf")),
             )
-            return torch.softmax(masked, dim=-1)
+            # Guard: if EVERY slot is below threshold, softmax(all -inf) -> NaN.
+            # In that (correct) "nothing is relevant" case, return a uniform
+            # (flat) weight so P_mem is a benign average rather than NaN.
+            any_on = masked.isfinite().any(dim=-1, keepdim=True)  # (B,C,1)
+            safe = torch.where(
+                any_on,
+                masked,
+                torch.zeros_like(masked),  # all-zero logits -> uniform softmax
+            )
+            return torch.softmax(safe, dim=-1)
         k = min(self.top_r, N)
         vals, _ = torch.topk(logits, k, dim=-1)
         keep = vals[..., -1:]  # k-th largest value (broadcast threshold)
@@ -314,8 +329,12 @@ class EpisodicMemoryBank(nn.Module):
         ``surprise = 1 - max_n softmax(logits)`` -- high when no slot
         explains the query well.
         """
-        probs = torch.softmax(logits, dim=-1)  # (B,C,N)
-        return 1.0 - probs.max(dim=-1).values  # (B,C)
+        # Cheaper, mathematically-identical reduction: softmax is monotone over
+        # its argmax index, so max(softmax(logits)) == exp(max(logits) - LSE).
+        # Avoids materialising the full (B, C, N) softmax tensor.
+        m = logits.max(dim=-1).values  # (B,C)
+        lse = torch.logsumexp(logits, dim=-1)  # (B,C)
+        return 1.0 - torch.exp(m - lse)  # (B,C)
 
     # ------------------------------------------------------------------ #
     # Forward: update
@@ -418,14 +437,24 @@ class EpisodicMemoryBank(nn.Module):
                 timestamps = timestamps.clone()
 
             t_now = self.step_counter.float() + 1.0  # current chunk index
-            for j in range(n_cand):
-                sel = keep_mask[:, j]  # (B,) whether to write this candidate
-                if not bool(sel.any()):
-                    continue
-                pos = cand_idx[:, j]  # (B,) token position within chunk
+            # Vectorized novelty insertion: no per-candidate device->host sync
+            # (``bool(sel.any())``).  The scattered value is guarded so a slot a
+            # candidate does *not* select keeps its original content; the
+            # all-False case is therefore handled implicitly by ``torch.where``.
+            #
+            # The candidate positions (``cand_idx``) and eviction slots
+            # (``oldest_full``) are both (B, n_cand).  For n_cand == 1 (the
+            # default write_topk==1, and the single-candidate write_threshold>0
+            # path) a single ``index_put`` per tensor handles the whole batch.
+            # For n_cand > 1 we still scatter each candidate, but *without* the
+            # sync: ``keep_mask`` already encodes which batches participate, so
+            # candidates with all-False selectors are no-ops.
+            if n_cand == 1:
+                sel = keep_mask[:, 0]  # (B,) whether to write this candidate
+                pos = cand_idx[:, 0]  # (B,) token position within chunk
                 k_star = _rms_norm(k_in[b_idx, pos])  # (B,d_k)
                 m_star = m_eff[b_idx, pos]            # (B,G)
-                evict = oldest_full[:, j]             # (B,) slot to overwrite
+                evict = oldest_full[:, 0]             # (B,) slot to overwrite
                 # keep original slot content where sel is False
                 k_star = torch.where(sel.unsqueeze(-1), k_star, keys[b_idx, evict])
                 m_star = torch.where(sel.unsqueeze(-1), m_star, masks[b_idx, evict])
@@ -437,14 +466,32 @@ class EpisodicMemoryBank(nn.Module):
                                 ages[b_idx, evict]),
                 )
                 if timestamps is not None:
-                    t_star = torch.where(
-                        sel,
-                        t_now.expand_as(evict),
-                        timestamps[b_idx, evict],
-                    )
+                    t_star = torch.where(sel, t_now, timestamps[b_idx, evict])
                     timestamps = timestamps.index_put(
                         (b_idx, evict), t_star.to(timestamps.dtype)
                     )
+            else:
+                for j in range(n_cand):
+                    sel = keep_mask[:, j]  # (B,) whether to write this candidate
+                    pos = cand_idx[:, j]  # (B,) token position within chunk
+                    k_star = _rms_norm(k_in[b_idx, pos])  # (B,d_k)
+                    m_star = m_eff[b_idx, pos]            # (B,G)
+                    evict = oldest_full[:, j]             # (B,) slot to overwrite
+                    # keep original slot content where sel is False
+                    k_star = torch.where(sel.unsqueeze(-1), k_star, keys[b_idx, evict])
+                    m_star = torch.where(sel.unsqueeze(-1), m_star, masks[b_idx, evict])
+                    keys = keys.index_put((b_idx, evict), k_star.to(keys.dtype))
+                    masks = masks.index_put((b_idx, evict), m_star.to(masks.dtype))
+                    ages = ages.index_put(
+                        (b_idx, evict),
+                        torch.where(sel, torch.zeros_like(ages[b_idx, evict]),
+                                    ages[b_idx, evict]),
+                    )
+                    if timestamps is not None:
+                        t_star = torch.where(sel, t_now, timestamps[b_idx, evict])
+                        timestamps = timestamps.index_put(
+                            (b_idx, evict), t_star.to(timestamps.dtype)
+                        )
 
         # advance the global chunk counter (for temporal grounding)
         self.step_counter += 1
