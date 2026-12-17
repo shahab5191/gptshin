@@ -273,7 +273,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ft_model = copy.deepcopy(model)
         try:
             results[kind]["mqar"] = bt.run_recall(ft_model, device,
-                                                  fine_tune=not args.fast, ft_steps=200)
+                                                  fine_tune=not args.fast, ft_steps=1000)
         finally:
             del ft_model
         del model

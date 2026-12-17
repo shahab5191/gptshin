@@ -44,9 +44,24 @@ def _mk(cfg, rng, n):
     return torch.randint(0, 2**31, (n,), dtype=torch.long)
 
 
-def gen_mqar(batch, n_pairs, lag, span, device):
+def gen_mqar(batch, n_pairs, lag, span, device, n_queries=1):
+    """Multi-query associative recall (MQAR).
+
+    Sequence layout:
+        [k0 v0] [k1 v1] ... [k_{P-1} v_{P-1}]   <- the key->value pairs to memorise
+        [noise x lag]                             <- unrelated value tokens (the "lag")
+        [q0] eos [q1] eos ...                     <- n_queries query keys + eos
+
+    `lag` is the number of noise tokens between the pairs and the query: large
+    lag = the pair has to be recalled from far back in the context.
+
+    With `n_queries=1` this reproduces the original single-query behaviour;
+    with `n_queries=4` each sequence yields 4 supervised answer positions
+    (4x the learning signal and lower evaluation noise).
+    """
     v = SV()
-    out = torch.full((batch, n_pairs*2 + lag + 2), v.pad, dtype=torch.long, device=device)
+    L = n_pairs*2 + lag + 2*n_queries
+    out = torch.full((batch, L), v.pad, dtype=torch.long, device=device)
     tgt = torch.full_like(out, -100)
     keys = torch.stack([torch.multinomial(torch.ones(span, device=device), n_pairs, replacement=False)
                         for _ in range(batch)])
@@ -58,9 +73,15 @@ def gen_mqar(batch, n_pairs, lag, span, device):
             out[b, pos] = v.k(kk); out[b, pos+1] = v.v(vv); mp[kk] = vv; pos += 2
         for _ in range(lag):
             out[b, pos] = v.v(int(torch.randint(0, span, (1,)).item())); pos += 1
-        qk = keys[b, int(torch.randint(0, n_pairs, (1,)).item())].item()
-        out[b, pos] = v.k(qk); tgt[b, pos] = v.v(mp[qk]); pos += 1
-        out[b, pos] = v.eos
+        # choose query pairs: distinct if possible, else sample with replacement
+        if n_queries <= n_pairs:
+            q_idx = torch.randperm(n_pairs)[:n_queries].tolist()
+        else:
+            q_idx = torch.randint(0, n_pairs, (n_queries,)).tolist()
+        for qi in q_idx:
+            qk = keys[b, qi].item()
+            out[b, pos] = v.k(qk); tgt[b, pos] = v.v(mp[qk]); pos += 1
+            out[b, pos] = v.eos; pos += 1
     return out, tgt
 
 
@@ -142,19 +163,62 @@ def fine_tune_task(model, device, task_gen, n_steps=200, batch=8, lr=1e-3):
     return model
 
 
+def fine_tune_mqar_curriculum(model, device, n_steps=1000, batch=16, n_pairs=4,
+                              n_queries=4, span=16, lr=3e-4,
+                              stages=(8, 16, 32, 64, 128, 256)):
+    """Fine-tune on MQAR with a growing-lag curriculum and multi-query targets.
+
+    Curriculum: the lag grows stage by stage (8 -> 16 -> ... -> 256 tokens) so
+    the model learns the key->value recall *algorithm* on easy short contexts
+    first, then generalises to longer lags, instead of being thrown straight at
+    lag=256 with almost no signal.
+
+    Each sequence has `n_queries` supervised answer positions (instead of 1),
+    multiplying the learning signal per step; lr uses linear warmup + cosine.
+    """
+    n_steps = int(n_steps)
+    model.train()
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr)
+    warmup = max(1, int(0.05 * n_steps))
+    stage = 0
+    for step_i in range(n_steps):
+        # advance curriculum stage by progress
+        si = min(len(stages) - 1, (step_i * len(stages)) // max(1, n_steps))
+        lag = stages[si]
+        if step_i < warmup:
+            cur_lr = lr * (step_i + 1) / warmup
+        else:
+            prog = (step_i - warmup) / max(1, n_steps - warmup)
+            cur_lr = lr * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * prog)))
+        for g in opt.param_groups:
+            g["lr"] = cur_lr
+        x, y = gen_mqar(batch, n_pairs, lag, span, device, n_queries=n_queries)
+        opt.zero_grad(set_to_none=True)
+        with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            logits, _ = model.forward_train(x, y)
+            loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), y.reshape(-1),
+                                   ignore_index=-100)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        stage = si
+    model.eval()
+    return model
+
+
 def run_recall(model, device, lags=(256, 512, 1024, 4096, 8192), trials=16, batch=8,
-               fine_tune=False, ft_steps=200):
+               fine_tune=False, ft_steps=1000, n_queries=4):
     if fine_tune:
-        # fine-tune on mid-lag MQAR so the model learns key->value recall
-        def gen():
-            return gen_mqar(batch, 4, 256, 16, device)
-        model = fine_tune_task(model, device, gen, n_steps=ft_steps, batch=batch)
+        # curriculum fine-tune (short -> long lags), multi-query targets so the
+        # model actually gets enough signal to learn MQAR (see docstring above)
+        model = fine_tune_mqar_curriculum(model, device, n_steps=ft_steps,
+                                          batch=max(batch, 16), n_queries=n_queries)
     model.eval()
     res = {}
     for lag in lags:
         accs = []
         for _ in range(trials):
-            x, y = gen_mqar(batch, 4, lag, 16, device)
+            x, y = gen_mqar(batch, 4, lag, 16, device, n_queries=n_queries)
             accs.append(_accuracy(model, x, y, device))
         res[lag] = float(np.mean(accs))
     return res
