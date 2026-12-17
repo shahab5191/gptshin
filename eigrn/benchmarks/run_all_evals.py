@@ -101,7 +101,9 @@ CFGS = {
 # micro-batch.  The transformer is already compute-bound at small batch (SDPA
 # matmuls saturate the GPU), so it gains little from a bigger micro-batch.
 MICRO_BATCH = {
-    "m0_transformer": 4,
+    # transformer at block 8192: micro=1 gives 8192 tokens/micro-batch
+    # (grad_accum=8 keeps 65,536 tokens/step); micro=2 OOMs at 8192.
+    "m0_transformer": 1,
     "m1_mamba2": 4,
     "m2_eigrn_full": 8,
     "m3_eigrn_no_mem": 8,
