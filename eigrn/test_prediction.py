@@ -66,7 +66,7 @@ def heldout_ppl(model, tokenizer, device, block=256, n_windows=4):
     """Small held-out perplexity / bpb on real val text."""
     import numpy as np
     val_path = "data/fwe_bpe_val.bin"
-    val_ids = np.fromfile(val_path, dtype=np.uint32).astype(np.int64)
+    val_ids = np.fromfile(val_path, dtype=np.uint16).astype(np.int64)
     byte_len = torch.tensor([len(b) for b in tokenizer.vocab], device=device)
     total_nats = total_bytes = total_tokens = 0.0
     starts = np.linspace(0, len(val_ids) - block - 1, n_windows, dtype=np.int64)
