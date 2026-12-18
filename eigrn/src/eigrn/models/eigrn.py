@@ -582,12 +582,17 @@ class EIGRN(nn.Module):
         self,
         input_ids: torch.Tensor,
         states: Optional[List[LayerState]],
+        logit_slice: Optional[int] = None,
     ) -> Tuple[torch.Tensor, List[LayerState], Dict[str, torch.Tensor], torch.Tensor]:
         """Run embed -> blocks -> head and collect aux losses + sparsity.
 
         Returns ``(logits, states_out, aux, active_frac)``.  ``states`` may be
         ``None`` (fresh init) or a prior :class:`LayerState` list (for
         ``step``).  The returned states are detached snapshots.
+
+        ``logit_slice`` (eval-only memory optimisation): if given, only the last
+        ``logit_slice`` positions are projected to vocab logits, so the huge
+        ``(B, T, V)`` tensor is never materialised for very long contexts.
         """
         if input_ids.dim() == 1:
             input_ids = input_ids.unsqueeze(1)  # (B,) -> (B,1)
@@ -625,6 +630,8 @@ class EIGRN(nn.Module):
             )
 
         x = self.norm(x)  # (B,T,D)
+        if logit_slice is not None and logit_slice < T:
+            x = x[:, -logit_slice:]
         if self.tie_embeddings:
             # Tied decode: project the hidden vector against the embedding
             # matrix (``x @ embed.W^T``), matching stage7's ``F.linear(norm(h), embed.weight)``.
@@ -645,10 +652,12 @@ class EIGRN(nn.Module):
 
     # -- public interface ------------------------------------------------- #
     def forward_train(
-        self, input_ids: torch.Tensor, targets: torch.Tensor
+        self, input_ids: torch.Tensor, targets: torch.Tensor,
+        logit_slice: Optional[int] = None,
     ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """Chunk-parallel training forward (``C = chunk_size``)."""
-        logits, _, aux, active_frac = self._core_forward(input_ids, None)
+        logits, _, aux, active_frac = self._core_forward(input_ids, None,
+                                                         logit_slice=logit_slice)
         self._record_sparsity(active_frac)
         return logits, aux
 

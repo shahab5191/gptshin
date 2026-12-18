@@ -66,18 +66,31 @@ def build_model(kind: str, vocab_size: int, cfg: dict) -> nn.Module:
         # Human-like episodic memory: temporal grounding + thresholded read
         # (parallel co-activation) + surprise-gated top-k write + graded
         # additive co-activation.  Same 135M budget as m2 for fair comparison.
-        from eigrn import EIGRN, EIGRNConfig
-        c = EIGRNConfig(
-            vocab_size=vocab_size,
-            use_memory=True,
-            temporal_memory=True,
-            read_threshold=0.5,
-            write_topk=3,
-            write_threshold=0.3,
-            coactivate=True,
-            **cfg,
-        )
-        return EIGRN(c)
+        # NOTE: use the optimized Stage 9 EIGRN-Human implementation (identical
+        # parameter names / state_dict, faster fused kernels and vectorised
+        # memory ops).  Falls back to the plain eigrn implementation if the
+        # stage9 package is unavailable.
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        for p in (os.path.join(root, "stage9", "src"),
+                  os.path.join(root, "stage9", "experimental")):
+            if os.path.isdir(p) and p not in sys.path:
+                sys.path.insert(0, p)
+        try:
+            from opt_m5 import make_optimized_eigrn_human
+            return make_optimized_eigrn_human(vocab_size, **cfg)
+        except ImportError:
+            from eigrn import EIGRN, EIGRNConfig
+            c = EIGRNConfig(
+                vocab_size=vocab_size,
+                use_memory=True,
+                temporal_memory=True,
+                read_threshold=0.5,
+                write_topk=3,
+                write_threshold=0.3,
+                coactivate=True,
+                **cfg,
+            )
+            return EIGRN(c)
     raise ValueError(f"unknown model kind {kind}")
 
 

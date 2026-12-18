@@ -251,14 +251,21 @@ class Transformer(nn.Module):
         self.register_buffer("_tied", torch.ones(()), persistent=False)
 
     # -- core ------------------------------------------------------------- #
-    def _core(self, input_ids: torch.Tensor) -> torch.Tensor:
-        """Embed -> blocks -> final RMSNorm -> tied head.  Returns ``(B,T,V)``."""
+    def _core(self, input_ids: torch.Tensor, logit_slice: int | None = None) -> torch.Tensor:
+        """Embed -> blocks -> final RMSNorm -> tied head.  Returns ``(B,T,V)``.
+
+        ``logit_slice`` (eval-only): if given, only project the last
+        ``logit_slice`` positions to vocab logits (avoids the huge (B,T,V)
+        tensor for very long contexts).
+        """
         if input_ids.dim() == 1:
             input_ids = input_ids.unsqueeze(0)
         x = self.embed(input_ids)  # (B,T,D)
         for block in self.blocks:
             x = block(x)
         x = self.norm(x)
+        if logit_slice is not None and logit_slice < x.shape[1]:
+            x = x[:, -logit_slice:]
         # Tied output: project hidden against the input embedding matrix.
         return F.linear(x, self.embed.weight)  # (B,T,V)
 
@@ -268,12 +275,13 @@ class Transformer(nn.Module):
         return self._core(ids)
 
     def forward_train(
-        self, ids: torch.Tensor, targets: torch.Tensor
+        self, ids: torch.Tensor, targets: torch.Tensor,
+        logit_slice: int | None = None,
     ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """Training forward.  ``targets`` is ignored (no aux losses); returns
         ``(logits, {})``."""
         del targets
-        return self._core(ids), {}
+        return self._core(ids, logit_slice=logit_slice), {}
 
     def prefill(
         self, ids: torch.Tensor
