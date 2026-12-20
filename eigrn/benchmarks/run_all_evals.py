@@ -83,7 +83,9 @@ def build_model(kind: str, vocab_size: int, cfg: dict) -> nn.Module:
             env_flags = os.environ.get("EIGRN_M5_FLAGS")
             if env_flags:
                 extra = json.loads(env_flags)
-            return make_optimized_eigrn_human(vocab_size, **cfg, **extra)
+            merged = dict(cfg)
+            merged.update(extra)
+            return make_optimized_eigrn_human(vocab_size, **merged)
         except ImportError:
             from eigrn import EIGRN, EIGRNConfig
             c = EIGRNConfig(
@@ -111,7 +113,9 @@ CFGS = {
     "m2_eigrn_full": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
     "m3_eigrn_no_mem": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
     "m4_eigrn_dense": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
-    "m5_eigrn_human": dict(d_model=768, n_layers=16, g_blocks=64, d_k=64, n_slots=128, top_r=4),
+    # m5_eigrn_human: 300M variant — d=1024, L=20 (298.9M non-embed, 315.7M total),
+    # chunk_size reduced 256 -> 128.
+    "m5_eigrn_human": dict(d_model=1024, n_layers=20, g_blocks=64, d_k=64, n_slots=128, top_r=4, chunk_size=128),
 }
 
 # Per-model micro-batch, chosen to keep peak VRAM < 12 GB while maximizing GPU
@@ -127,6 +131,8 @@ MICRO_BATCH = {
     "m2_eigrn_full": 8,
     "m3_eigrn_no_mem": 8,
     "m4_eigrn_dense": 8,
+    # m5 300M (d=1024, L=20, chunk 128): micro=4 -> 12.4 GB peak, grad_accum=16
+    "m5_eigrn_human": 4,
 }
 
 
@@ -163,6 +169,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--block-size", type=int, default=1024)
     p.add_argument("--micro-batch", type=int, default=8)
     p.add_argument("--grad-accum", type=int, default=8)
+    p.add_argument("--param-target", type=float, default=135.0,
+                   help="expected non-embedding params in millions for the gate")
     args = p.parse_args(argv)
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
@@ -202,7 +210,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         cfg = dict(CFGS[kind])
         d_model = cfg.get("d_model", 768)
         model = build_model(kind, vocab, cfg).to(device)
-        p = hc.gate_param_match(kind, model, vocab, d_model)
+        p = hc.gate_param_match(kind, model, vocab, d_model, target=args.param_target)
         b = hc.gate_bpb_identity(model, vocab, d_model, device, tokenizer)
         gate_report[kind] = {**p, **b}
         print(f"  {kind}: nonembed={p['nonembed_params']/1e6:.2f}M "
