@@ -133,7 +133,7 @@ CFGS = {
     # deep slow GoalStack: d=768, L=8, chunk=128, goal_dim=256, predictive aux 0.05
     "m6_eigrn_goal": dict(
         d_model=768, n_layers=8, g_blocks=64, d_k=64, n_slots=128, top_r=4,
-        chunk_size=128,
+        chunk_size=256,
         use_memory=True, temporal_memory=True, read_threshold=0.5,
         write_topk=3, write_threshold=0.3, coactivate=True,
         learnable_read_threshold=False, gain_bias=True, gain_bias_init=0.0,
@@ -157,8 +157,8 @@ MICRO_BATCH = {
     "m4_eigrn_dense": 8,
     # m5 300M (d=1024, L=20, chunk 128): micro=4 -> 12.4 GB peak, grad_accum=16
     "m5_eigrn_human": 4,
-    # m6 goal stack (87M total, d=768, L=8, chunk 128): micro=8 -> 6.6 GB peak
-    "m6_eigrn_goal": 8,
+    # m6 goal stack (87M total, d=768, L=8, chunk 256): micro=16 -> 12.6 GB peak, 47.9k tok/s (fastest)
+    "m6_eigrn_goal": 16,
 }
 
 
