@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EIGRN-Human + Deep Goal Stack — Interactive Architecture</title>
+<style>
+  :root{
+    --bg:#0b1220; --panel:#121c2e; --panel2:#1a2740; --line:#2a3a55;
+    --text:#dbe6f3; --muted:#8ea3bd; --accent:#4cc9f0; --accent2:#b388ff;
+    --green:#3ddc97; --amber:#ffb703; --red:#ff6b6b; --code:#08101c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.55}
+  .wrap{max-width:1400px;margin:0 auto;padding:26px 20px 80px}
+  h1{font-size:1.9rem;margin:0 0 6px}
+  h1 small{display:block;font-size:1rem;color:var(--muted);font-weight:400;margin-top:4px}
+  h2{font-size:1.25rem;margin:30px 0 10px;border-bottom:1px solid var(--line);padding-bottom:6px}
+  .bar{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0}
+  .chip{background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:.82rem;color:var(--muted)}
+  .chip b{color:var(--text)}
+  .layout{display:grid;grid-template-columns:1fr 380px;gap:18px}
+  @media (max-width:1100px){.layout{grid-template-columns:1fr}}
+  #graphWrap{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:auto;min-height:1080px}
+  #graph{position:relative;width:1180px;height:1080px}
+  #edges{position:absolute;left:0;top:0;width:1180px;height:1080px;pointer-events:none}
+  .node{position:absolute;border:1.5px solid var(--line);border-radius:10px;background:var(--panel2);
+        padding:6px 8px;cursor:pointer;user-select:none;transition:.13s;font-size:.8rem;line-height:1.2}
+  .node:hover{transform:translateY(-1px);border-color:var(--accent)}
+  .node.sel{border-color:var(--accent);box-shadow:0 0 0 2px rgba(76,201,240,.35)}
+  .node .t{font-weight:650;font-size:.82rem}
+  .node .s{color:var(--muted);font-size:.7rem}
+  .node.goal{border-color:var(--accent2);background:#1f1a33}
+  .node.goal.sel{box-shadow:0 0 0 2px rgba(179,136,255,.4)}
+  .node.core{border-color:#2f4a6b}
+  .node.io{border-color:var(--green);background:#10221c}
+  .node.loss{border-color:var(--amber);background:#241c10}
+  .lane{position:absolute;border:1px dashed var(--line);border-radius:12px;pointer-events:none}
+  .lane .lt{position:absolute;font-size:.7rem;color:var(--muted);left:10px;top:-9px;background:var(--panel);padding:0 6px;border-radius:6px}
+  #side{position:sticky;top:12px;align-self:start}
+  #details{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px;min-height:260px}
+  #details h3{margin:0 0 6px;color:var(--accent)}
+  #details h3.goal{color:var(--accent2)}
+  #details p{margin:6px 0;font-size:.9rem}
+  #details .formula{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:10px;margin:10px 0;
+        font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.82rem;white-space:pre-wrap;color:#cfe3ff}
+  #details .kv{font-size:.82rem;color:var(--muted);margin-top:8px}
+  #details .kv b{color:var(--text)}
+  ul.list{list-style:none;margin:10px 0 0;padding:0;max-height:460px;overflow:auto}
+  ul.list li{padding:5px 8px;border-radius:8px;cursor:pointer;font-size:.82rem;color:var(--text);display:flex;justify-content:space-between;gap:8px}
+  ul.list li:hover{background:var(--panel2)}
+  ul.list li.sel{background:var(--panel2);border-left:3px solid var(--accent)}
+  ul.list li span.g{color:var(--muted);font-size:.7rem}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin:14px 0}
+  pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:10px;overflow-x:auto;font-size:.8rem}
+  table{border-collapse:collapse;width:100%;font-size:.84rem}
+  th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}
+  th{color:var(--muted);font-weight:600;font-size:.75rem;text-transform:uppercase}
+  .muted{color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>EIGRN-Human + Deep Goal Stack
+  <small>m6_eigrn_goal — 86.94M total params · 74.35M non-embed · d=768 · L=8 · chunk=128 · goal_dim=256 · interactive module graph (click any box)</small>
+</h1>
+
+<div class="bar">
+  <span class="chip">total params <b>86.94M</b></span>
+  <span class="chip">non-embed <b>74.35M</b></span>
+  <span class="chip">GoalStack <b>6.71M</b></span>
+  <span class="chip">main blocks <b>8 × EIGRNBlock</b></span>
+  <span class="chip">memory slots <b>128 / layer</b></span>
+  <span class="chip">chunk <b>128 tokens</b></span>
+  <span class="chip">aux: predict next chunk hidden (λ=0.05)</span>
+</div>
+
+<h2>The graph</h2>
+<div class="layout">
+  <div id="graphWrap">
+    <div id="graph">
+      <svg id="edges"></svg>
+      <!-- lanes -->
+      <div class="lane" style="left:20px;top:24px;width:600px;height:1000px"><span class="lt">Main stream — EIGRN-Human (×8 EIGRNBlocks)</span></div>
+      <div class="lane" style="left:640px;top:290px;width:500px;height:470px"><span class="lt">Deep Goal Stack (slow, parallel) — per layer ℓ</span></div>
+      <!-- nodes are injected by JS -->
+    </div>
+  </div>
+
+  <div id="side">
+    <div id="details">
+      <h3>Click a module</h3>
+      <p>This page describes the <b>m6_eigrn_goal</b> architecture: the EIGRN-Human gated recurrent + episodic-memory model plus a new <b>Deep Goal Stack</b> that holds a slow goal/intention state and biases memory lookup and recurrent gating.</p>
+      <p class="muted" style="font-size:.82rem">Use the list below or click any box in the graph.</p>
+    </div>
+    <div style="margin-top:12px">
+      <div class="muted" style="font-size:.78rem;text-transform:uppercase;letter-spacing:.05em">All modules</div>
+      <ul class="list" id="mlist"></ul>
+    </div>
+  </div>
+</div>
+
+<h2>How the GoalStack works (plain English)</h2>
+<div class="card">
+  <p><b>A slow, deep "intention" stream that runs alongside the main network.</b></p>
+  <ul>
+    <li><b>Slow:</b> each of the 8 goal layers has its own state vector <code>g_l</code> (dim 256) that is carried from chunk to chunk via a <b>GRUCell</b>. The goal only changes a little each chunk and is driven by the <b>previous context</b> — it's not a per-token additive bias.</li>
+    <li><b>Deep:</b> the output of goal layer <code>ℓ-1</code> is fed as input into goal layer <code>ℓ</code> (like the main stack's depth), so the goal stream does its own multi-layer computation.</li>
+    <li><b>Shallow adapters:</b> at each layer a small linear head maps <code>g_ℓ</code> (per chunk) to two additive biases for the corresponding main block:
+      <ul>
+        <li><code>ΔQ</code> (dim 64) added to the memory <b>query Q</b> → goal-conditioned memory retrieval;</li>
+        <li><code>ΔA</code> (dim 768) added to the recurrent <b>forget-gate logits</b> before sigmoid → goal-conditioned recurrence ("set-point").</li>
+      </ul>
+      The adapter's weights are <b>zero-initialised</b>, so at step 0 the model is exactly the baseline; the goal stream turns on gradually.</li>
+    <li><b>Predictive auxiliary loss:</b> from the top goal vector of chunk s, predict the mean final hidden state of chunk s+1 (stop-gradient target) — the "predict ahead" / world-model signal, weight 0.05. This is what pushes the goal stream to encode where the sequence is going rather than just echo the current token.</li>
+  </ul>
+</div>
+
+<h2>Shapes &amp; parameter counts (m6_eigrn_goal)</h2>
+<div class="card">
+<table>
+  <tr><th>module</th><th>shape / formula</th><th>params</th></tr>
+  <tr><td>embed (tied head)</td><td>16384 × 768</td><td>12.58M</td></tr>
+  <tr><td>8 × EIGRNBlock</td><td>per layer ≈ 8.3M (projections + SwiGLU FFN 12·D² + norms)</td><td>~61.8M</td></tr>
+  <tr><td>GoalStack (8 layers × 256)</td><td>in_proj 768→256, GRUCell 256→256, adapter 256→(64+768) per layer; pred 256→256→768</td><td>6.71M</td></tr>
+  <tr><td><b>total</b></td><td></td><td><b>86.94M</b></td></tr>
+  <tr><td>non-embedding</td><td></td><td>74.35M</td></tr>
+</table>
+</div>
+
+<h2>Training objective (m6)</h2>
+<div class="card">
+<pre>L = CE(logits, next token)                       # standard next-token LM loss
+  + 1.0 * aux["goal"]                            # where aux["goal"] = 0.05 * MSE(pred(g_top[s]), sg(mean_h[s+1]))
+  + 1.0 * aux["sparse"] + 1.0 * aux["key_align"] # both scaled to 0 in this config (lambda_sparse=0, lambda_aux=0)</pre>
+<p class="muted">Training: 5000 steps, block 1024 (8 chunks of 128), micro-batch 8 × grad-accum 8 = 65,536 tokens/step (~32k tok/s).
+Variant flags: gain_bias learnable (init 0), learnable_read_threshold off, temporal + thresholded read + surprise top-k write + coactivate on.</p>
+</div>
+
+<h2>Data flow (one layer ℓ, one chunk)</h2>
+<div class="card">
+<pre>INPUT x_l (B,T,768)
+ ├─ main: RMSNorm → projections U, A_logits, Q, K, P_tok, β
+ │        (+ goal adapter: Q += ΔQ[chunk], A_logits += ΔA[chunk])
+ │        → memory read (thresholded softmax over 128 slots, Q·Kᵀ/√64 − λ·age + φ(Δt))
+ │        → P_mem, surprise, cos-alignment
+ │        → gate / coactivate:  U_tilde = U·m_tok + gain·U·m_mem
+ │        → recurrence:  H = scan(A, (1−A)·U_tilde, h)     [chunk parallel scan]
+ │        → memory write: decay, reinforce slots, top-k surprise insert (threshold 0.3), LRU
+ │        → residual + SwiGLU FFN → x_{l+1}
+ └─ goal: chunk-mean(x_l) → in_proj → [+ g_{l-1} output] → GRUCell(·, g_state_l) → g_l  (carried to next chunk)
+          → adapter:  ΔQ, ΔA  (zero-init)          → pred(g_l): predicts next chunk mean hidden (aux)
+</pre>
+</div>
+
+<h2>What changed vs. the EIGRN-Human baseline (m5 / v2_gb0)</h2>
+<div class="card">
+<ul>
+  <li><b>+ GoalStack</b> (new): 8 goal layers, dim 256, GRU state across chunks, depth-chained, zero-init adapters into Q and A_logits.</li>
+  <li><b>+ goal predictive auxiliary loss</b>: next-chunk mean hidden prediction (stop-grad), λ = 0.05.</li>
+  <li>Kept the winning baseline flags: <code>gain_bias</code> learnable (init 0), fixed read threshold 0.5, temporal memory, top-k surprise write (3, threshold 0.3), coactivate; <code>learnable_read_threshold=False</code>.</li>
+  <li>Smaller test model: d=768, L=8 (vs 16), chunk 128, 86.94M total — fast to train/benchmark (5k steps).</li>
+</ul>
+</div>
+
+</div>
+
+<script>
+const MODULES = {
+  embed: {name:"Token Embedding", sub:"16384 → 768 (tied)", group:"io", x:70,y:60,w:250,h:56,
+    desc:"Learned embedding table; output head is tied to it (logits = F.linear(x, embed.weight)). Initialised with std = d_model^-0.5 so untrained logits don't explode.",
+    formula:"x = Embed[input_ids]   # (B, T, 768)\nlogits = x_norm @ Embed.Wᵀ   # tied head",
+    params:"12.58M", code:"stage9/models/eigrn.py: EIGRN.__init__"},
+  block: {name:"EIGRNBlock (×8 stacked)", sub:"gated recurrence + episodic memory", group:"core", x:70,y:150,w:390,h:64,
+    desc:"One EIGRN layer: Pre-RMSNorm → projections → episodic read → gate/coactivation → chunk-parallel recurrence scan → episodic write → residual + SwiGLU FFN. Repeated 8 times with its own parameters, memory bank and h state.",
+    formula:"x → RMSNorm → {U,A,Q,K,P_tok,β}\n  → memory read → gate → scan → memory write\n  → residual → SwiGLU FFN → x_out",
+    params:"~8.3M per layer", code:"stage9/models/eigrn.py: EIGRNBlock.forward"},
+  proj: {name:"Projections", sub:"U, A, Q, K, P_tok, β", group:"core", x:70,y:250,w:250,h:58,
+    desc:"Linear maps computed once over the whole sequence: candidate U, forget-gate logits A, query Q (rms-norm, d_k=64), key K_in, token routing probability P_tok (G=64), fusion weight β. A_logits get the goal bias ΔA; Q gets ΔQ.",
+    formula:"U = W_u z;  A = sigmoid(W_a z [+ ΔA])\nQ = rms_norm(W_q z) [+ ΔQ];  K_in = rms_norm(W_k z)\nP_tok = sigmoid(W_c z);  β = sigmoid(W_beta z)",
+    params:"projections ≈ 2D²/layer", code:"stage9/models/eigrn.py EIGRNBlock.forward"},
+  memory: {name:"Episodic Memory Bank", sub:"128 slots / layer · keys+masks", group:"core", x:70,y:350,w:250,h:58,
+    desc:"Per-layer content-addressable bank with 128 slots, each a key (d_k=64), a routing mask (G=64), and ages/timestamps. Read by query similarity plus temporal φ(Δt) score; evicted by LRU; written by surprise-gated top-k.",
+    formula:"score_i = Q·K_i/√64 − λ_age·age_i + φ(Δt_i)\nW = softmax(score ≥ θ)   # thresholded read θ=0.5\nP_mem = W @ masks ;  K_matched = W @ keys",
+    params:"0 (state only)", code:"stage9/layers/episodic_memory.py"},
+  read: {name:"Memory Read + Thresholded Softmax", sub:"θ=0.5, 128 slots", group:"core", x:70,y:445,w:280,h:58,
+    desc:"Reads the memory bank: content similarity + temporal score (+ age penalty), keeps all slots with score ≥ read_threshold 0.5 (hard threshold; if none pass → uniform), softmax → weights W, surprise = 1 − max softmax, and P_mem = W @ masks.",
+    formula:"surprise = 1 − max softmax(score)\nW_thr = thresholded softmax\nP_mem = W_thr @ masks",
+    params:"—", code:"stage9/layers/episodic_memory.py read_chunk / surprise"},
+  gate: {name:"Gate / Coactivate", sub:"token route + memory route", group:"core", x:70,y:540,w:270,h:58,
+    desc:"Combines token routing P_tok and memory routing P_mem. β blends them (blended routing). Under coactivate: U_tilde = U·m_tok + gain·U·m_mem with gain = clamp((1 − surprise) + gain_bias, 0, 1), gain_bias a learnable scalar init 0. STE hard gates use threshold τ=0.5.",
+    formula:"m_tok = 1[P_tok > 0.5]  (STE)\nm_mem = 1[P_mem > 0.5]  (STE)\ngain  = clamp(1 − surprise + gain_bias, 0, 1)\nU_tilde = U·m_tok + gain·U·m_mem",
+    params:"gain_bias: 1 per layer", code:"stage9/models/eigrn.py block forward"},
+  recur: {name:"Recurrence (chunk parallel scan)", sub:"H_t = A·H_{t−1} + b", group:"core", x:70,y:635,w:270,h:58,
+    desc:"Gated linear recurrence over the chunk in parallel via associative scan: b = (1 − A) · U_tilde; H = scan(A, b, h); h ← H[last] carried to next chunk. A is the per-channel forget gate (sigmoid), biased by the goal adapter's ΔA.",
+    formula:"b = (1 − A) · U_tilde\nH = parallel_scan(A, b, h)   # O(log C) rounds\nh_next = H[:, -1]",
+    params:"—", code:"stage9/ops/associative_scan.py · fused_scan.py"},
+  write: {name:"Memory Write (LRU + top-k surprise)", sub:"topk=3, thr=0.3", group:"core", x:70,y:725,w:280,h:58,
+    desc:"At each chunk: decay masks by γ^C, reinforce hit slots by confidence (1−surprise), advance ages (reset on hit), then insert up to top-3 most surprising tokens whose surprise > 0.3 into the LRU-oldest slots; write mask = P_tok under coactivate.",
+    formula:"M ← γ^C·M + η·Σ W·m_eff·(1−surprise)\nK ← rms_norm(K + η·Σ W·k_in·(1−surprise))\ninsert top-k (surprise>0.3) → evict oldest",
+    params:"—", code:"stage9/layers/episodic_memory.py update_chunk"},
+  ffn: {name:"Residual + SwiGLU FFN", sub:"x + y; y + FFN(norm2(y))", group:"core", x:70,y:815,w:270,h:56,
+    desc:"Post-attention-style residual + SwiGLU FFN: y = x + y; y = y + w_down(silu(w_gate(norm2(y))) · w_up(norm2(y))), hidden = 4·d_model = 3072.",
+    formula:"y = x + y\ny = y + w_down( silu(w_gate(norm2(y))) ⊙ w_up(norm2(y)) )",
+    params:"12·D²/layer", code:"stage9/models/eigrn.py EIGRNBlock._ffn"},
+  out: {name:"Output Norm + Tied Head", sub:"768 → 16384 logits", group:"io", x:70,y:900,w:270,h:56,
+    desc:"Final RMSNorm then tied projection against the embedding matrix → logits (B,T,16384); cross-entropy against next token.",
+    formula:"logits = F.linear(norm(x), embed.weight)\nL_CE = cross_entropy(logits, targets)",
+    params:"tied (0 extra)", code:"stage9/models/eigrn.py EIGRN._core_forward"},
+  // goal stack nodes
+  gin: {name:"Goal in_proj (per layer)", sub:"768 → 256", group:"goal", x:660,y:330,w:200,h:56,
+    desc:"Projects the per-chunk mean-pooled input of main layer ℓ (768-d) into goal_dim 256. This gives the goal layer a compressed summary of the current main-stream content at its matching depth.",
+    formula:"pool_l[s] = mean(x_l[:, chunk s], dim=1)   # (B,S,768)\nxin = W_in(pool_l)     # (B,S,256)",
+    params:"0.197M / layer", code:"stage9/models/eigrn.py GoalStack.__init__"},
+  gcell: {name:"Goal GRUCell (per layer, slow)", sub:"state carried across chunks", group:"goal", x:660,y:420,w:210,h:60,
+    desc:"A GRUCell(256→256) updated once per chunk: input = in_proj(pool) + g_{ℓ−1} output (previous goal layer, depth chaining); hidden = this layer's carried goal state (slow, previous-context driven). Output g_ℓ per chunk.",
+    formula:"g_ℓ[s] = GRUCell( xin[s] + g_{ℓ−1}[s] , g_state_ℓ )\ng_state_ℓ ← g_ℓ[last chunk]",
+    params:"0.395M / layer", code:"stage9/models/eigrn.py GoalStack.forward"},
+  gadapter: {name:"Goal Adapter (shallow, zero-init)", sub:"256 → 64 + 768 biases", group:"goal", x:900,y:420,w:230,h:62,
+    desc:"A single Linear(256 → 64+768) per layer mapping g_ℓ (per chunk) to (ΔQ, ΔA): ΔQ added to the memory query Q before the read (goal-conditioned retrieval); ΔA added to the forget-gate logits before sigmoid (goal-conditioned recurrence). Weights & bias zero-initialised so the baseline is untouched at start.",
+    formula:"[ΔQ, ΔA] = W_adapter · g_ℓ    # (B,S, 64+768)\nQ_s ← Q_s + ΔQ_s\nA_s ← sigmoid(A_logits_s + ΔA_s)",
+    params:"0.214M / layer", code:"stage9/models/eigrn.py GoalStack.forward"},
+  gpred: {name:"Goal Predict Head + Predictive Aux", sub:"256 → 768 · MSE next chunk", group:"goal", x:660,y:540,w:250,h:62,
+    desc:"From the top goal vector g_top[s] predict the mean final hidden state of chunk s+1 (target stop-gradient): the predictive/world-model auxiliary loss with weight 0.05. Forces the goal stream to encode future context, not just the current token.",
+    formula:"pred = MLP(g_top[:, :-1])          # (B,S−1,768)\ntarget = sg(mean_hidden(chunk s+1)) # stop-grad\nL_goal = 0.05 · MSE(pred, target)",
+    params:"0.263M", code:"stage9/models/eigrn.py EIGRN._core_forward"},
+  ginit: {name:"Goal initial vector g_init", sub:"256-d learned prior", group:"goal", x:900,y:330,w:190,h:56,
+    desc:"Learned 256-d vector used as the 'previous goal layer output' for goal layer 0 (broadcast over chunks), giving the goal stack a learned initial intention prior.",
+    formula:"g_prev(l=0) = g_init (broadcast over chunks)",
+    params:"256", code:"stage9/models/eigrn.py GoalStack"},
+  aux: {name:"Loss: CE + Goal Aux", sub:"next token + predict ahead", group:"loss", x:420,y:900,w:260,h:56,
+    desc:"Total loss = cross-entropy of next-token prediction + aux_weight × sum(aux). In m6: aux = {goal: 0.05·MSE, sparse: 0, key_align: 0}; run with --aux-weight 1.0.",
+    formula:"L = CE(logits, y) + 1.0·(0.05·MSE + 0 + 0)",
+    params:"—", code:"benchmarks/harness_core.py train_model"},
+};
+
+const EDGES = [
+  ["embed","block","x"],
+  ["embed","proj",""],
+  ["proj","memory","Q, K"],
+  ["memory","gate","P_mem, surprise"],
+  ["gate","recur","U_tilde"],
+  ["recur","write","H"],
+  ["write","ffn",""],
+  ["ffn","out","x_{l+1}"],
+  ["out","aux","logits"],
+  ["gin","gcell","xin"],
+  ["ginit","gcell","g_init"],
+  ["gcell","gadapter","g_ℓ"],
+  ["gadapter","proj","ΔQ"],
+  ["gadapter","recur","ΔA"],
+  ["gcell","gpred","g_top"],
+  ["gpred","aux","aux['goal']"],
+];
+
+const graph = document.getElementById("graph");
+const edgesSvg = document.getElementById("edges");
+const details = document.getElementById("details");
+const mlist = document.getElementById("mlist");
+
+// create nodes
+for (const [id, m] of Object.entries(MODULES)) {
+  const d = document.createElement("div");
+  d.className = "node " + m.group;
+  d.id = "node-" + id;
+  d.style.left = m.x + "px";
+  d.style.top = m.y + "px";
+  d.style.width = m.w + "px";
+  d.innerHTML = `<div class="t">${m.name}</div><div class="s">${m.sub}</div>`;
+  d.addEventListener("click", () => select(id));
+  graph.appendChild(d);
+  const li = document.createElement("li");
+  li.id = "li-" + id;
+  li.innerHTML = `<span>${m.name}</span><span class="g">${m.sub}</span>`;
+  li.addEventListener("click", () => select(id));
+  mlist.appendChild(li);
+}
+
+function nodeEl(id){ return document.getElementById("node-" + id); }
+function centre(el){
+  const g = graph.getBoundingClientRect(), r = el.getBoundingClientRect();
+  return {x: r.left - g.left + r.width/2, y: r.top - g.top + r.height/2,
+          top: r.top - g.top, bottom: r.bottom - g.top,
+          left: r.left - g.left, right: r.right - g.left};
+}
+
+function drawEdges(){
+  edgesSvg.innerHTML = "";
+  const ns = "http://www.w3.org/2000/svg";
+  const defs = document.createElementNS(ns,"defs");
+  const marker = document.createElementNS(ns,"marker");
+  marker.setAttribute("id","arr"); marker.setAttribute("markerWidth","7"); marker.setAttribute("markerHeight","7");
+  marker.setAttribute("refX","6"); marker.setAttribute("refY","3.5"); marker.setAttribute("orient","auto");
+  const poly = document.createElementNS(ns,"polygon");
+  poly.setAttribute("points","0 0, 7 3.5, 0 7"); poly.setAttribute("fill","#4a6a8f");
+  marker.appendChild(poly); defs.appendChild(marker); edgesSvg.appendChild(defs);
+  for (const [a,b,label] of EDGES){
+    const A = centre(nodeEl(a)), B = centre(nodeEl(b));
+    const line = document.createElementNS(ns,"line");
+    line.setAttribute("x1",A.x); line.setAttribute("y1",A.y);
+    line.setAttribute("x2",B.x); line.setAttribute("y2",B.y);
+    line.setAttribute("stroke","#3f5a7a"); line.setAttribute("stroke-width","1.6");
+    line.setAttribute("marker-end","url(#arr)");
+    if (a.startsWith("g") && b !== "gcell" || b === "gpred") line.setAttribute("stroke-dasharray","5 4");
+    edgesSvg.appendChild(line);
+    if (label){
+      const t = document.createElementNS(ns,"text");
+      t.setAttribute("x",(A.x+B.x)/2); t.setAttribute("y",(A.y+B.y)/2 - 4);
+      t.setAttribute("fill","#7d95b3"); t.setAttribute("font-size","10");
+      t.setAttribute("text-anchor","middle");
+      t.textContent = label;
+      edgesSvg.appendChild(t);
+    }
+  }
+}
+
+function select(id){
+  document.querySelectorAll(".node").forEach(e=>e.classList.remove("sel"));
+  document.querySelectorAll("ul.list li").forEach(e=>e.classList.remove("sel"));
+  const el = nodeEl(id); if (el) el.classList.add("sel");
+  const li = document.getElementById("li-"+id); if (li) li.classList.add("sel");
+  const m = MODULES[id];
+  details.innerHTML = `
+    <h3 class="${m.group==='goal'?'goal':''}">${m.name}</h3>
+    <div class="muted" style="font-size:.8rem">${m.sub}</div>
+    <p>${m.desc}</p>
+    <div class="formula">${m.formula}</div>
+    <div class="kv"><b>params:</b> ${m.params}</div>
+    <div class="kv"><b>code:</b> ${m.code}</div>`;
+}
+
+drawEdges();
+window.addEventListener("resize", drawEdges);
+window.addEventListener("load", drawEdges);
+setTimeout(drawEdges, 100);
+</script>
+</body>
+</html>

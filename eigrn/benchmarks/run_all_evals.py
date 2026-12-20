@@ -99,6 +99,19 @@ def build_model(kind: str, vocab_size: int, cfg: dict) -> nn.Module:
                 **cfg,
             )
             return EIGRN(c)
+    if kind == "m6_eigrn_goal":
+        # Stage9 reference EIGRN-Human + deep slow goal stack (GoalStack): a
+        # parallel deep stream of goal latents (GRU across chunks, chained in
+        # depth) that biases memory query Q and recurrent forget gate A through
+        # shallow zero-init adapters, with a predictive auxiliary loss.
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        p = os.path.join(root, "stage9", "src")
+        if os.path.isdir(p) and p not in sys.path:
+            sys.path.insert(0, p)
+        from stage9.models.eigrn import EIGRN as S9EIGRN
+        from stage9.config import eigrn_human_config
+        c = eigrn_human_config(vocab_size=vocab_size, **cfg)
+        return S9EIGRN(c)
     raise ValueError(f"unknown model kind {kind}")
 
 
@@ -116,6 +129,17 @@ CFGS = {
     # m5_eigrn_human: 300M variant — d=1024, L=20 (298.9M non-embed, 315.7M total),
     # chunk_size reduced 256 -> 128.
     "m5_eigrn_human": dict(d_model=1024, n_layers=20, g_blocks=64, d_k=64, n_slots=128, top_r=4, chunk_size=128),
+    # m6_eigrn_goal: small (~87M total) EIGRN-Human (best variant v2_gb0 flags) +
+    # deep slow GoalStack: d=768, L=8, chunk=128, goal_dim=256, predictive aux 0.05
+    "m6_eigrn_goal": dict(
+        d_model=768, n_layers=8, g_blocks=64, d_k=64, n_slots=128, top_r=4,
+        chunk_size=128,
+        use_memory=True, temporal_memory=True, read_threshold=0.5,
+        write_topk=3, write_threshold=0.3, coactivate=True,
+        learnable_read_threshold=False, gain_bias=True, gain_bias_init=0.0,
+        goal_stack=True, goal_dim=256, goal_aux_weight=0.05,
+        lambda_sparse=0.0, lambda_aux=0.0,
+    ),
 }
 
 # Per-model micro-batch, chosen to keep peak VRAM < 12 GB while maximizing GPU
@@ -133,6 +157,8 @@ MICRO_BATCH = {
     "m4_eigrn_dense": 8,
     # m5 300M (d=1024, L=20, chunk 128): micro=4 -> 12.4 GB peak, grad_accum=16
     "m5_eigrn_human": 4,
+    # m6 goal stack (87M total, d=768, L=8, chunk 128): micro=8 -> 6.6 GB peak
+    "m6_eigrn_goal": 8,
 }
 
 
@@ -171,6 +197,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--grad-accum", type=int, default=8)
     p.add_argument("--param-target", type=float, default=135.0,
                    help="expected non-embedding params in millions for the gate")
+    p.add_argument("--aux-weight", type=float, default=0.0,
+                   help="weight on model aux losses (e.g. goal predictive loss)")
     args = p.parse_args(argv)
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
@@ -255,7 +283,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                steps=args.steps, lr=3e-4, weight_decay=0.01,
                                warmup=warmup_steps, min_lr_ratio=0.1,
                                log_every=min(250, max(1, args.steps)),
-                               save_every=1000, aux_weight=0.0),
+                               save_every=1000, aux_weight=args.aux_weight),
                            args.out)
         m["params"] = gate_report[kind]["nonembed_params"]
         results[kind] = m

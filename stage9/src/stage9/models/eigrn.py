@@ -138,6 +138,19 @@ class EIGRNConfig:
     #   gain = clamp((1 - surprise) + gain_bias, 0, 1).
     gain_bias: bool = False
     gain_bias_init: float = 0.5
+    # ---- goal stack (deep slow goal/prediction stream, parallel to the main
+    # stack of EIGRN blocks) ------------------------------------------------- #
+    # goal_stack: add a deep goal network: one goal layer per EIGRN layer,
+    #   chained in depth (goal layer l output -> input of goal layer l+1) with a
+    #   per-layer GRU state carried across chunks (slow, previous-context
+    #   driven).  Shallow per-layer adapters project the goal vector into biases
+    #   for the main layer's memory query Q and recurrent forget gate A.
+    # goal_dim: width of the goal stream.
+    # goal_aux_weight: weight of the predictive auxiliary loss (goal predicts
+    #   the next chunk's mean final hidden state, stop-gradient target).
+    goal_stack: bool = False
+    goal_dim: int = 256
+    goal_aux_weight: float = 0.0
     rho_target: float = 0.25
     lambda_sparse: float = 0.1
     lambda_aux: float = 0.05
@@ -169,18 +182,28 @@ class LayerState:
     """Per-layer resume state.
 
     ``h`` is the carrying hidden state ``(B, D)`` (the last hidden of the
-    recurrence); ``mem`` is the per-layer :class:`MemoryState`.  Both are
-    kept detached by the model so decoding is constant-memory.
+    recurrence); ``mem`` is the per-layer :class:`MemoryState`; ``g`` is the
+    optional slow goal-stack state ``(B, goal_dim)`` (only when ``goal_stack``).
+    All are kept detached by the model so decoding is constant-memory.
     """
 
     h: torch.Tensor  # (B, D)
     mem: MemoryState
+    g: Optional[torch.Tensor] = None  # (B, goal_dim) when goal_stack
 
     def detach(self) -> "LayerState":
-        return LayerState(h=self.h.detach(), mem=self.mem.detach())
+        return LayerState(
+            h=self.h.detach(),
+            mem=self.mem.detach(),
+            g=self.g.detach() if self.g is not None else None,
+        )
 
     def to(self, device: torch.device | str) -> "LayerState":
-        return LayerState(h=self.h.to(device), mem=self.mem.to(device))
+        return LayerState(
+            h=self.h.to(device),
+            mem=self.mem.to(device),
+            g=self.g.to(device) if self.g is not None else None,
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -237,6 +260,74 @@ class _BlockStats:
     m_eff: torch.Tensor  # (B, T, G) hard binary mask (STE forward value)
     cos: torch.Tensor  # (B, T)    cosine(Q, matched key)
     conf: torch.Tensor  # (B, T)    1 - surprise  (match confidence)
+
+
+class GoalStack(nn.Module):
+    """Deep, slow goal/prediction stream running parallel to the EIGRN blocks.
+
+    One goal layer per EIGRN layer (depth = n_layers).  Each goal layer has:
+      * an input projection: mean-pooled main activation at that layer (per
+        chunk) -> goal_dim
+      * a GRU cell: input = previous goal-layer output + projected summary,
+        hidden = the layer's carried goal state (updated once per chunk, so the
+        goal changes slowly and is driven by previous context)
+      * a shallow adapter mapping the goal to additive biases for the main
+        layer's memory query Q (d_k) and recurrent forget-gate logits (d_model).
+
+    Adapter outputs are zero-initialised so at init the model equals the
+    baseline exactly.  ``pred`` is a small predictive head for the auxiliary
+    "predict the next chunk's hidden state" loss.
+    """
+
+    def __init__(self, n_layers: int, d_model: int, d_k: int, goal_dim: int = 256):
+        super().__init__()
+        self.n_layers = n_layers
+        self.d_model = d_model
+        self.d_k = d_k
+        self.goal_dim = goal_dim
+        self.in_proj = nn.ModuleList(
+            [nn.Linear(d_model, goal_dim) for _ in range(n_layers)]
+        )
+        self.cells = nn.ModuleList(
+            [nn.GRUCell(goal_dim, goal_dim) for _ in range(n_layers)]
+        )
+        self.adapter = nn.ModuleList(
+            [nn.Linear(goal_dim, d_k + d_model) for _ in range(n_layers)]
+        )
+        for lin in self.adapter:
+            nn.init.zeros_(lin.weight)
+            nn.init.zeros_(lin.bias)
+        self.pred = nn.Sequential(
+            nn.Linear(goal_dim, goal_dim),
+            nn.GELU(),
+            nn.Linear(goal_dim, d_model),
+        )
+        # initial goal vector for the first goal layer (broadcast over chunks)
+        self.g_init = nn.Parameter(torch.zeros(goal_dim))
+
+    def forward(self, layer_idx, chunk_pool, g_prev, g_state):
+        """Run goal layer ``layer_idx`` over the sequence's chunks.
+
+        chunk_pool: (B, S, D)  mean-pooled main input per chunk
+        g_prev:     (B, S, G)  output of the previous goal layer (None for l=0)
+        g_state:    (B, G)     carried goal state for this layer (previous call)
+        Returns (g_out (B,S,G), g_state_new (B,G), bq (B,S,d_k), ba (B,S,D)).
+        """
+        B, S, D = chunk_pool.shape
+        xin = self.in_proj[layer_idx](chunk_pool)  # (B,S,G)
+        if g_prev is None:
+            g_prev = self.g_init.view(1, 1, -1).expand(B, S, -1)
+        h = g_state
+        outs = []
+        cell = self.cells[layer_idx]
+        for s in range(S):
+            h = cell(xin[:, s] + g_prev[:, s], h)
+            outs.append(h)
+        g_out = torch.stack(outs, dim=1)  # (B,S,G)
+        a = self.adapter[layer_idx](g_out)  # (B,S,d_k+D)
+        bq = a[..., : self.d_k]
+        ba = a[..., self.d_k :]
+        return g_out, h, bq, ba
 
 
 class EIGRNBlock(nn.Module):
@@ -336,11 +427,17 @@ class EIGRNBlock(nn.Module):
         x: torch.Tensor,
         h0: torch.Tensor,
         mem0: MemoryState,
+        goal_bq: Optional[torch.Tensor] = None,
+        goal_ba: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, MemoryState, _BlockStats]:
         """Process one layer over the full sequence ``x`` of shape ``(B,T,D)``.
 
         Returns ``(y, h_last, mem_last, stats)`` where ``y`` is ``(B,T,D)``
         and the others capture the resume state and observable quantities.
+
+        Optional goal-stack biases (per chunk, from the GoalStack adapters):
+        ``goal_bq`` (B,S,d_k) added to the memory query Q; ``goal_ba`` (B,S,D)
+        added to the recurrent forget-gate logits (pre-sigmoid).
         """
         B, T, D = x.shape
         C = self.chunk_size
@@ -350,7 +447,8 @@ class EIGRNBlock(nn.Module):
 
         # Projections over the whole sequence (O(T) parallel).
         U = self.W_u(z)  # (B,T,D)
-        A = torch.sigmoid(self.W_a(z))  # (B,T,D) forget gate in (0,1)
+        A_logits = self.W_a(z)  # (B,T,D) forget gate logits
+        A = torch.sigmoid(A_logits)  # (B,T,D) forget gate in (0,1)
         Q = _rms_norm(self.W_q(z))  # (B,T,d_k)
         K_in = _rms_norm(self.W_k(z))  # (B,T,d_k)
         P_tok = torch.sigmoid(self.W_c(z))  # (B,T,G)
@@ -391,6 +489,11 @@ class EIGRNBlock(nn.Module):
             K_s = K_in[:, c0:c1]
             Pt_s = P_tok[:, c0:c1]
             beta_s = beta[:, c0:c1]
+            # goal-stack biases (per chunk): memory query + recurrent forget gate
+            if goal_bq is not None:
+                Q_s = Q_s + goal_bq[:, s : s + 1, :]
+            if goal_ba is not None:
+                A_s = torch.sigmoid(A_logits[:, c0:c1] + goal_ba[:, s : s + 1, :])
 
             # ---- episodic read ----------------------------------------- #
             if self.use_memory:
@@ -575,6 +678,12 @@ class EIGRN(nn.Module):
         # destabilises training.  Stage 7 used std = D**-0.5; we match that.
         nn.init.normal_(self.embed.weight, std=cfg.d_model**-0.5)
         self.blocks = nn.ModuleList([EIGRNBlock(cfg) for _ in range(cfg.n_layers)])
+        # deep slow goal/prediction stream (optional; parallel to the blocks)
+        self.goal_stack = (
+            GoalStack(cfg.n_layers, cfg.d_model, cfg.d_k, cfg.goal_dim)
+            if getattr(cfg, "goal_stack", False)
+            else None
+        )
         self.norm = RMSNorm(cfg.d_model)
         # Tied output head (stage7-style): decode the final hidden vector by
         # projecting it against the *input* embedding matrix, so the output
@@ -628,10 +737,13 @@ class EIGRN(nn.Module):
     # -- state helpers ---------------------------------------------------- #
     def init_states(self, batch_size: int, device: torch.device) -> List[LayerState]:
         """Fresh per-layer resume state (zero hidden + fresh memory)."""
+        use_goal = self.goal_stack is not None
+        gdim = self.cfg.goal_dim if use_goal else 0
         return [
             LayerState(
                 h=torch.zeros(batch_size, self.d_model, device=device),
                 mem=block.memory.init_state(batch_size, device),
+                g=(torch.zeros(batch_size, gdim, device=device) if use_goal else None),
             )
             for block in self.blocks
         ]
@@ -670,12 +782,45 @@ class EIGRN(nn.Module):
         active_sum = self._zero(device)
         active_count = self._zero(device)
 
+        use_goal = self.goal_stack is not None
+        C = self.cfg.chunk_size
+        S = (T + C - 1) // C
+        g_prev = None
+        top_g = None
+
         for i, block in enumerate(self.blocks):
-            x, h_last, mem_last, stats = block(x, states[i].h, states[i].mem)
+            goal_bq = None
+            goal_ba = None
+            g_state_new = None
+            if use_goal:
+                # chunk-pooled main input summary (B, S, D)
+                pool = torch.stack(
+                    [x[:, s * C: min((s + 1) * C, T)].mean(dim=1) for s in range(S)],
+                    dim=1,
+                )
+                g_in = states[i].g
+                if g_in is None:
+                    g_in = x.new_zeros(B, self.cfg.goal_dim)
+                g_out, g_state_new, goal_bq, goal_ba = self.goal_stack.forward(
+                    i, pool, g_prev, g_in
+                )
+                g_prev = g_out
+                top_g = g_out
+
+            x, h_last, mem_last, stats = block(
+                x, states[i].h, states[i].mem,
+                goal_bq=goal_bq, goal_ba=goal_ba,
+            )
 
             # Detached resume snapshot.
             mem_last = mem_last.detach()
-            states_out.append(LayerState(h=h_last.detach(), mem=mem_last))
+            states_out.append(
+                LayerState(
+                    h=h_last.detach(),
+                    mem=mem_last,
+                    g=(g_state_new.detach() if g_state_new is not None else None),
+                )
+            )
 
             # Aux losses.
             p = stats.p_soft  # (B,T,G)
@@ -689,6 +834,22 @@ class EIGRN(nn.Module):
             )
 
         x = self.norm(x)  # (B,T,D)
+
+        # Goal-stack predictive auxiliary loss: from the top goal layer's
+        # per-chunk vector predict the NEXT chunk's mean final hidden state
+        # (stop-gradient target) -- the "predict ahead" / world-model signal.
+        goal_aux = None
+        if use_goal and self.cfg.goal_aux_weight > 0.0 and S > 1 and top_g is not None:
+            xc = torch.stack(
+                [x[:, s * C: min((s + 1) * C, T)].mean(dim=1) for s in range(S)],
+                dim=1,
+            )  # (B,S,D)
+            pred = self.goal_stack.pred(top_g[:, :-1])  # (B,S-1,D)
+            target = xc[:, 1:].detach()
+            goal_aux = self.cfg.goal_aux_weight * F.mse_loss(
+                pred.float(), target.float()
+            )
+
         if logit_slice is not None and logit_slice < T:
             x = x[:, -logit_slice:]
         if self.tie_embeddings:
@@ -701,6 +862,8 @@ class EIGRN(nn.Module):
         sparse = self.cfg.lambda_sparse * sparse
         key_align = self.cfg.lambda_aux * key_align
         aux = {"sparse": sparse, "key_align": key_align}
+        if goal_aux is not None:
+            aux["goal"] = goal_aux
 
         active_frac = active_sum / active_count.clamp_min(1.0)
         return logits, states_out, aux, active_frac
