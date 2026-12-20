@@ -304,6 +304,13 @@ class GoalStack(nn.Module):
         )
         # initial goal vector for the first goal layer (broadcast over chunks)
         self.g_init = nn.Parameter(torch.zeros(goal_dim))
+        # learnable per-layer output scales for the two adapter biases.  The
+        # adapter outputs are RMS-normalised (unit RMS) before scaling, so the
+        # magnitude of the goal bias is bounded and cannot grow into a runaway
+        # static bias that saturates the forget gate A.  Init 1.0 == the
+        # natural scale of Q (rms_norm -> RMS 1) and of A_logits (~std 1).
+        self.q_scale = nn.Parameter(torch.ones(n_layers))
+        self.a_scale = nn.Parameter(torch.ones(n_layers))
 
     def forward(self, layer_idx, chunk_pool, g_prev, g_state):
         """Run goal layer ``layer_idx`` over the sequence's chunks.
@@ -325,8 +332,16 @@ class GoalStack(nn.Module):
             outs.append(h)
         g_out = torch.stack(outs, dim=1)  # (B,S,G)
         a = self.adapter[layer_idx](g_out)  # (B,S,d_k+D)
-        bq = a[..., : self.d_k]
-        ba = a[..., self.d_k :]
+        aq = a[..., : self.d_k]
+        aa = a[..., self.d_k :]
+        # RMS-normalise each adapter output (unit RMS) then apply the learnable
+        # per-layer scale.  This bounds the goal bias to a healthy fraction of
+        # Q's / A_logits' natural scale (both ~RMS 1) so it can neither vanish
+        # nor run away into a static bias that saturates the forget gate.
+        bq = aq * torch.rsqrt(aq.pow(2).mean(dim=-1, keepdim=True) + _EPS)
+        ba = aa * torch.rsqrt(aa.pow(2).mean(dim=-1, keepdim=True) + _EPS)
+        bq = bq * self.q_scale[layer_idx]
+        ba = ba * self.a_scale[layer_idx]
         return g_out, h, bq, ba
 
 
