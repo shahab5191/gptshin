@@ -1,0 +1,162 @@
+# Stage 9 EIGRN-Human (m5) ablation matrix — proposals (not wired to shared source)
+# See stage9/ideas/perf_architecture_training.md for hypotheses, measurements, and decisions.
+# Use fixed token budget (2,000 optimizer steps x 65,536 tokens = 131,072,000 tokens)
+# for final comparisons; 500-1,000-step screens are optional.
+# Record canonical evaluator: fixed 32 windows x block 1024 (+ optional block 512),
+# val_loss, ppl, bpb; same for all models/seeds. Log train tok/s, peak VRAM,
+# CPU vs CUDA time, and memory/gradient stats.
+
+canonical_base:
+  vocab_size: 16384
+  d_model: 768
+  n_layers: 16
+  g_blocks: 64
+  d_k: 64
+  n_slots: 128
+  top_r: 4
+  chunk_size: 256          # actual baseline value; do not leave implicit
+  gamma: 0.95
+  tau: 0.5
+  eta: 0.3
+  lambda_age: 0.001
+  rho_target: 0.25
+  lambda_sparse: 0.1
+  lambda_aux: 0.05
+
+# Reference m5 flags as used by the 2k baseline checkpoint (C=256, not documented 64)
+m5_baseline:
+  inherit: canonical_base
+  use_memory: true
+  temporal_memory: true
+  read_threshold: 0.5
+  write_topk: 3
+  write_threshold: 0.3
+  coactivate: true
+
+# Reference m2 flags (same parameter budget)
+m2_full:
+  inherit: canonical_base
+  use_memory: true
+  temporal_memory: false
+  read_threshold: null
+  write_topk: 1
+  write_threshold: 0.0
+  coactivate: false
+
+experiments:
+  # ---------------- Phase 0: fairness / attribution ----------------
+  E0_baseline_canonical:
+    inherit: m5_baseline
+    notes: "Replay baseline with explicit C=256, fixed seed, canonical evaluator; run aux fast-path toggle and log tokens=131,072,000."
+    changes: {}
+  E1a_no_memory:
+    inherit: m5_baseline
+    use_memory: false
+    notes: "Isolate recurrence core vs memory path."
+  E1b_no_coactivate:
+    inherit: m5_baseline
+    coactivate: false
+    notes: "Use m2 beta-blended path; W_beta becomes live."
+  E1c_no_temporal:
+    inherit: m5_baseline
+    temporal_memory: false
+  E1d_top_r_read:
+    inherit: m5_baseline
+    read_threshold: null
+    notes: "top_r=4 instead of dense threshold read."
+  E1e_write_topk1:
+    inherit: m5_baseline
+    write_topk: 1
+    write_threshold: 0.0
+  E1f_m2_plus_temporal:
+    inherit: m2_full
+    temporal_memory: true
+  E1g_m2_plus_coactivate:
+    inherit: m2_full
+    coactivate: true
+  E1h_m2_plus_threshold:
+    inherit: m2_full
+    read_threshold: 0.5
+  E1i_m2_plus_topk3:
+    inherit: m2_full
+    write_topk: 3
+    write_threshold: 0.3
+  E1j_dense_m4:
+    inherit: m2_full
+    use_memory: false
+    dense: true
+    notes: "Gate-cost control (parameter-matched)."
+  E1k_no_memory_plain:
+    inherit: m2_full
+    use_memory: false
+    dense: false
+
+  # ---------------- Phase 1: memory learning/semantics ----------------
+  E2_aux_fast_path:
+    inherit: m5_baseline
+    notes: "Skip aux construction when aux_weight=0; measure throughput/VRAM only (quality should match E0)."
+  E2b_aux_on_calibrated:
+    inherit: m5_baseline
+    aux_weight: 0.01          # sweep 0.001/0.01/0.05; log each aux term separately
+    notes: "After gate/rho semantics fixed; not on unchanged P_s proxy."
+  E3_read_semantics:
+    inherit: m5_baseline
+    read_threshold: null      # sweep top_r=4, threshold 1.0/1.5/2.0, or top-p cap 4-16
+    notes: "Also fix all-below fallback to zero read, tie handling, and confidence from active top-r set."
+  E4_token_decay_time:
+    inherit: m5_baseline
+    notes: >
+      Token-invariant decay/timestamps: reset/local step_counter per sequence,
+      advance by C tokens in chunked forward and 1 in step, decay based on
+      elapsed tokens or learned tau. Sweep gamma/decay half-life and chunk_size
+      {64,128,256,512} only after semantics are chunk-invariant.
+  E5_key_learning_tied:
+    inherit: m5_baseline
+    notes: "Tie K_in projection to W_q (shared learned encoder); verify W_k grad/norm nonzero."
+  E5b_key_learning_bptt:
+    inherit: m5_baseline
+    notes: "Carry keys/masks with autograd across chunks within sequence (or one-chunk credit / truncated K chunks); detach only state snapshot."
+  E6_coactivate_v2:
+    inherit: m5_baseline
+    notes: >
+      Learned low-init per-block memory gain (and/or use beta in CE path);
+      remove dead W_beta if unused; size coactivate on actual gates; target
+      m_mem active 5-25% rather than 0.07%.
+  E7_forget_init_local_conv:
+    inherit: m5_baseline
+    notes: >
+      Add positive W_a bias sweep (+1/+2) or Mamba-style decay init; add small
+      causal depthwise conv (kernel 4) or local window mixing; compare A q10/q90.
+  E8_dense_vs_ste:
+    inherit: m5_baseline
+    notes: "Compare dense all-ones gates (memory off) vs STE sparse; log actual gate active/selectivity."
+
+  # ---------------- Phase 2: throughput bundle ----------------
+  E10_fusion_and_scan:
+    inherit: m5_baseline
+    notes: >
+      Apply exact rewrites from math_simplification.md: single read logits,
+      no_grad+vectorized update when detach retained, one bmm dM/dK, grouped
+      controller broadcast, scalar aux accumulation, global scan hoist, fused
+      Triton reverse scan, skip aux/stats when unused/eval, compile/CUDA graph
+      for decode. Verify exact equivalence tests per flag.
+  E10b_chunk_stride:
+    inherit: E10_fusion_and_scan
+    notes: "Sweep update cadence/chunk_size {64,128,256,512,1024} with chunk-invariant semantics; auto-benchmark micro-batch {4,8,16} and grad-accum for fixed 65,536 tokens/step."
+
+  # ---------------- Phase 3: architecture ----------------
+  E9_value_memory:
+    inherit: E10_fusion_and_scan
+    notes: >
+      Store normalized value/state V_slots alongside masks; read W@V and add
+      gated residual/output projection; parameter-matched control; measure
+      ppb/recall/decode/VRAM.
+
+  # ---------------- Phase 4: optimization/schedule ----------------
+  E8_optimizer_schedule:
+    inherit: m5_baseline
+    lr_grid: [0.0001, 0.0003, 0.0006]
+    wd_grid: [0.01, 0.1]
+    warmup_grid: [30, 200, 500]
+    steps_grid: [2000, 5000, 10000]
+    notes: "Report loss/val vs tokens and wall-clock; separate gate/controller lr experiment if promising."

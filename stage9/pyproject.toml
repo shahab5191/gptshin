@@ -1,0 +1,26 @@
+[project]
+name = "stage9"
+version = "0.1.0"
+description = "Stage 9: EIGRN-Human (m5) — performance and mathematical optimization toward transformer-level training"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.4",
+    "pyarrow>=19.0.0",
+    "torch>=2.15.0",
+]
+
+[project.scripts]
+stage9-train = "stage9.train:main"
+stage9-prepare-fineweb = "stage9.prepare_fineweb:main"
+stage9-sample = "stage9.sample:main"
+
+[build-system]
+requires = ["uv_build>=0.12.24,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

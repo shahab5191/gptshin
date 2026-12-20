@@ -1,0 +1,1638 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EIGRN-Human m5 — Optimization Field Guide</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --bg2: #0f172a;
+    --panel: #141f33;
+    --panel2: #1a2942;
+    --panel3: #203252;
+    --text: #e6edf7;
+    --muted: #93a4bd;
+    --dim: #64748b;
+    --accent: #38bdf8;
+    --accent2: #7dd3fc;
+    --green: #34d399;
+    --green2: #6ee7b7;
+    --amber: #fbbf24;
+    --orange: #fb923c;
+    --pink: #f472b6;
+    --purple: #a78bfa;
+    --red: #f87171;
+    --border: #2a3b57;
+    --border2: #385075;
+    --code-bg: #080e1a;
+    --shadow: 0 18px 50px rgba(0,0,0,.35);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1000px 500px at 10% -5%, rgba(56,189,248,.12), transparent 60%),
+      radial-gradient(900px 450px at 95% 5%, rgba(167,139,250,.10), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.62;
+    font-size: 16px;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 22px 100px; }
+  header.hero { padding: 56px 0 26px; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    color: var(--accent); font-weight: 700; font-size: .78rem;
+    letter-spacing: .12em; text-transform: uppercase;
+    background: rgba(56,189,248,.10); border: 1px solid rgba(56,189,248,.25);
+    padding: 4px 11px; border-radius: 999px;
+  }
+  h1 { font-size: clamp(2.1rem, 5vw, 3.6rem); line-height: 1.08; margin: 16px 0 10px; letter-spacing: -.02em; }
+  h1 .grad {
+    background: linear-gradient(100deg, var(--accent), var(--green) 55%, var(--amber));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .subtitle { color: var(--muted); font-size: 1.12rem; max-width: 820px; margin: 0; }
+  .hero-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-top: 26px; }
+  .metric {
+    background: linear-gradient(180deg, rgba(26,41,66,.9), rgba(20,31,51,.9));
+    border: 1px solid var(--border); border-radius: 14px; padding: 16px 16px 13px;
+    position: relative; overflow: hidden;
+  }
+  .metric::after { content:""; position:absolute; inset:0 0 auto 0; height:3px; background: linear-gradient(90deg, var(--accent), transparent); opacity:.8; }
+  .metric .big { font-size: 1.8rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
+  .metric .label { color: var(--muted); font-size: .82rem; margin-top: 6px; line-height: 1.35; }
+  .metric.green::after { background: linear-gradient(90deg, var(--green), transparent); }
+  .metric.green .big { color: var(--green2); }
+  .metric.amber::after { background: linear-gradient(90deg, var(--amber), transparent); }
+  .metric.amber .big { color: var(--amber); }
+  .metric.blue .big { color: var(--accent2); }
+  .metric.purple::after { background: linear-gradient(90deg, var(--purple), transparent); }
+  .metric.purple .big { color: var(--purple); }
+
+  nav.toc {
+    position: sticky; top: 0; z-index: 50; margin: 20px -22px 8px; padding: 10px 22px;
+    background: rgba(11,18,32,.86); backdrop-filter: blur(12px);
+    border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+    display: flex; gap: 7px; overflow-x: auto; scrollbar-width: none;
+  }
+  nav.toc::-webkit-scrollbar { display: none; }
+  nav.toc a {
+    color: var(--muted); font-size: .8rem; font-weight: 600; white-space: nowrap;
+    padding: 5px 10px; border-radius: 999px; border: 1px solid transparent;
+  }
+  nav.toc a:hover { color: var(--text); background: var(--panel); text-decoration: none; border-color: var(--border); }
+
+  section { margin-top: 54px; scroll-margin-top: 64px; }
+  .sec-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+  .sec-num { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; font-weight: 700; letter-spacing: .08em; }
+  h2 { font-size: clamp(1.45rem, 3vw, 2rem); margin: 0 0 4px; letter-spacing: -.015em; }
+  h3 { font-size: 1.16rem; margin: 26px 0 8px; color: var(--accent2); }
+  h4 { margin: 0 0 8px; font-size: 1.02rem; }
+  p { margin: 8px 0; }
+  ul, ol { padding-left: 22px; }
+  li { margin: 5px 0; }
+  .lead { font-size: 1.05rem; color: #cbd5e1; }
+  .muted { color: var(--muted); }
+  .small { font-size: .86rem; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .nowrap { white-space: nowrap; }
+
+  .card {
+    background: linear-gradient(180deg, rgba(26,41,66,.72), rgba(20,31,51,.78));
+    border: 1px solid var(--border); border-radius: 16px; padding: 20px 22px;
+    margin: 16px 0; box-shadow: 0 10px 30px rgba(0,0,0,.12);
+  }
+  .card.flat { background: var(--panel); box-shadow: none; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 16px; }
+  @media (max-width: 820px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
+
+  .pill {
+    display: inline-block; padding: 2px 9px; border-radius: 999px;
+    font-size: .72rem; font-weight: 700; letter-spacing: .02em;
+    background: var(--panel3); color: var(--muted); border: 1px solid var(--border);
+  }
+  .pill.green { background: rgba(52,211,153,.12); color: var(--green2); border-color: rgba(52,211,153,.3); }
+  .pill.blue { background: rgba(56,189,248,.12); color: var(--accent2); border-color: rgba(56,189,248,.3); }
+  .pill.amber { background: rgba(251,191,36,.12); color: var(--amber); border-color: rgba(251,191,36,.3); }
+  .pill.red { background: rgba(248,113,113,.12); color: var(--red); border-color: rgba(248,113,113,.3); }
+  .pill.purple { background: rgba(167,139,250,.12); color: var(--purple); border-color: rgba(167,139,250,.3); }
+
+  .callout {
+    border-left: 4px solid var(--accent); background: rgba(56,189,248,.07);
+    border-radius: 0 10px 10px 0; padding: 12px 16px; margin: 14px 0;
+  }
+  .callout.green { border-left-color: var(--green); background: rgba(52,211,153,.07); }
+  .callout.amber { border-left-color: var(--amber); background: rgba(251,191,36,.07); }
+  .callout.red { border-left-color: var(--red); background: rgba(248,113,113,.07); }
+
+  pre {
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 13px 15px; overflow-x: auto; margin: 12px 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .82rem; line-height: 1.55; color: #cbd5e1;
+  }
+  code {
+    background: var(--panel2); padding: 1px 6px; border-radius: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .87em;
+  }
+  pre code { background: none; padding: 0; }
+  .kw { color: var(--purple); } .cm { color: #64748b; } .st { color: var(--green2); } .fn { color: var(--accent2); }
+
+  .formula {
+    font-family: ui-serif, Georgia, Cambria, "Times New Roman", serif;
+    background: rgba(8,14,26,.6); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 15px; margin: 12px 0;
+    font-size: 1.03rem; color: #dbeafe; overflow-x: auto;
+  }
+  .formula .lbl { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; margin-right: 8px; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+  .btn {
+    appearance: none; border: 1px solid var(--border2); background: var(--panel2);
+    color: var(--text); padding: 7px 12px; border-radius: 9px; cursor: pointer;
+    font-size: .85rem; font-weight: 600; transition: background .15s, border-color .15s, transform .1s;
+  }
+  .btn:hover { background: var(--panel3); border-color: var(--accent); }
+  .btn:active { transform: translateY(1px); }
+  .btn.active { background: rgba(56,189,248,.18); border-color: var(--accent); color: var(--accent2); }
+  .btn.green.active { background: rgba(52,211,153,.16); border-color: var(--green); color: var(--green2); }
+  .btn.small { padding: 4px 9px; font-size: .78rem; }
+  input[type="range"] {
+    width: 190px; accent-color: var(--accent); vertical-align: middle;
+  }
+  label.slider { display: inline-flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--muted); margin: 3px 10px 3px 0; }
+  output { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  /* Diagnosis */
+  .stat-row { display: grid; grid-template-columns: 190px 1fr 80px; gap: 10px; align-items: center; margin: 10px 0; font-size: .88rem; }
+  @media (max-width: 640px) { .stat-row { grid-template-columns: 140px 1fr 64px; } }
+  .bar-track { height: 17px; background: rgba(8,14,26,.7); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; width: 0; border-radius: 999px; transition: width 1s cubic-bezier(.2,.8,.2,1); }
+  .bar-fill.red { background: linear-gradient(90deg, #ef4444, #fb7185); }
+  .bar-fill.blue { background: linear-gradient(90deg, #0ea5e9, #38bdf8); }
+  .bar-fill.green { background: linear-gradient(90deg, #10b981, #34d399); }
+  .bar-fill.amber { background: linear-gradient(90deg, #d97706, #fbbf24); }
+  .bar-fill.purple { background: linear-gradient(90deg, #7c3aed, #a78bfa); }
+  .bar-val { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .82rem; }
+
+  /* Pipeline */
+  .pipe-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 10px; margin-top: 12px; }
+  .pipe-card {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; padding: 12px 13px;
+    cursor: pointer; transition: border-color .15s, transform .12s, background .15s;
+    position: relative; min-height: 112px;
+  }
+  .pipe-card:hover { border-color: var(--border2); transform: translateY(-1px); }
+  .pipe-card.selected { border-color: var(--accent); background: rgba(56,189,248,.09); box-shadow: 0 0 0 1px rgba(56,189,248,.25); }
+  .pipe-card .num { font-family: ui-monospace, monospace; color: var(--dim); font-size: .72rem; font-weight: 700; }
+  .pipe-card .ptitle { font-weight: 700; font-size: .91rem; margin: 2px 0 5px; }
+  .pipe-card .pblurb { font-size: .78rem; color: var(--muted); line-height: 1.4; }
+  .pipe-card .tag { margin-top: 8px; display: inline-block; font-size: .68rem; }
+  body.baseline-mode .pipe-card .pblurb { color: #fca5a5; }
+  body.optimized-mode .pipe-card .pblurb { color: #a7f3d0; }
+  body.baseline-mode .pipe-card.selected { border-color: var(--red); background: rgba(248,113,113,.08); box-shadow: 0 0 0 1px rgba(248,113,113,.25); }
+  .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+  @media (max-width: 760px) { .detail-grid { grid-template-columns: 1fr; } }
+  .detail-box { border: 1px solid var(--border); border-radius: 11px; padding: 12px 14px; background: rgba(8,14,26,.35); }
+  .detail-box h5 { margin: 0 0 6px; font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; }
+  .detail-box.base h5 { color: var(--red); }
+  .detail-box.opt h5 { color: var(--green2); }
+  .detail-box p { font-size: .87rem; margin: 0; color: #cbd5e1; }
+
+  /* Compile bars */
+  .hbar-row { display: grid; grid-template-columns: 180px 1fr 92px; gap: 10px; align-items: center; margin: 9px 0; font-size: .88rem; }
+  @media (max-width: 620px) { .hbar-row { grid-template-columns: 120px 1fr 78px; } }
+  .hbar { height: 22px; border-radius: 7px; width: 0; transition: width .7s cubic-bezier(.2,.8,.2,1); }
+  .hbar.bad { background: linear-gradient(90deg, #b91c1c, #f87171); }
+  .hbar.good { background: linear-gradient(90deg, #059669, #34d399); }
+  .hbar.mid { background: linear-gradient(90deg, #0369a1, #38bdf8); }
+
+  /* Duplicate read */
+  .lane { border: 1px solid var(--border); border-radius: 11px; padding: 11px 13px; margin: 9px 0; background: rgba(8,14,26,.35); transition: opacity .25s, border-color .25s; }
+  .lane .lane-title { font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 7px; }
+  .flow { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; font-size: .79rem; }
+  .flow .node { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; }
+  .flow .arrow { color: var(--dim); }
+  .dup-lane.removed { opacity: .32; border-color: var(--red); text-decoration: line-through; text-decoration-color: rgba(248,113,113,.55); }
+  .dup-lane.removed .node { border-color: rgba(248,113,113,.35); }
+  .saved-badge { display: none; }
+  .deduped .saved-badge { display: inline-block; }
+
+  /* Scan demo */
+  .scan-track { display: flex; gap: 6px; flex-wrap: wrap; align-items: stretch; margin: 10px 0; }
+  .chunk-box {
+    flex: 1 1 70px; min-width: 56px; text-align: center; padding: 10px 6px; border-radius: 9px;
+    background: var(--panel2); border: 1px solid var(--border); font-size: .75rem; color: var(--muted);
+    transition: background .18s, border-color .18s, box-shadow .18s, transform .18s;
+  }
+  .chunk-box.active { background: rgba(56,189,248,.18); border-color: var(--accent); color: var(--text); box-shadow: 0 0 18px rgba(56,189,248,.25); transform: translateY(-2px); }
+  .scan-global { display: flex; gap: 3px; padding: 7px; border: 1px dashed var(--border2); border-radius: 11px; background: rgba(8,14,26,.35); }
+  .scan-global .seg { flex: 1 1 0; height: 33px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--border); transition: background .15s, border-color .15s; }
+  .scan-global .seg.active { background: rgba(52,211,153,.25); border-color: var(--green); }
+  .scan-global .seg.done { background: rgba(52,211,153,.10); border-color: rgba(52,211,153,.35); }
+  .scan-caption { font-size: .79rem; color: var(--muted); margin-top: 3px; }
+
+  /* GEMM demo */
+  .gemm-boxes { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0; }
+  .gbox {
+    border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; font-size: .78rem;
+    background: var(--panel2); transition: all .3s;
+  }
+  .gbox.proj { border-color: rgba(56,189,248,.35); }
+  .gbox.ffn { border-color: rgba(167,139,250,.35); }
+  .gbox.big { background: linear-gradient(135deg, rgba(56,189,248,.16), rgba(52,211,153,.12)); border-color: var(--accent); padding: 12px 14px; }
+  .gbox.big.ffn { background: linear-gradient(135deg, rgba(167,139,250,.16), rgba(244,114,182,.10)); border-color: var(--purple); }
+  .hidden { display: none !important; }
+
+  /* Coactivation grid */
+  .coact-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 8px; margin: 12px 0; }
+  @media (max-width: 640px) { .coact-grid { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+  .cblock {
+    border: 1px solid var(--border); border-radius: 9px; padding: 8px 9px; background: rgba(8,14,26,.35);
+    font-size: .72rem; transition: border-color .15s, background .15s;
+  }
+  .cblock.tok { border-color: rgba(56,189,248,.55); }
+  .cblock.mem { border-color: rgba(251,191,36,.55); }
+  .cblock.both { border-color: rgba(52,211,153,.75); background: rgba(52,211,153,.07); }
+  .cblock.none { opacity: .55; }
+  .cblock .cb-top { display: flex; justify-content: space-between; color: var(--muted); font-family: ui-monospace, monospace; font-size: .65rem; margin-bottom: 4px; }
+  .mini-track { height: 6px; border-radius: 999px; background: rgba(148,163,184,.16); overflow: hidden; margin: 3px 0; }
+  .mini-fill { height: 100%; border-radius: 999px; }
+  .mini-fill.tok { background: var(--accent); }
+  .mini-fill.mem { background: var(--amber); }
+  .mini-fill.gate { background: var(--green); }
+  .cb-val { font-family: ui-monospace, monospace; font-size: .68rem; color: var(--muted); margin-top: 3px; }
+
+  /* Memory write demo */
+  .token-bars { display: grid; grid-template-columns: repeat(12, minmax(0,1fr)); gap: 4px; align-items: end; height: 110px; margin: 10px 0 4px; }
+  .tok-wrap { display: flex; flex-direction: column; justify-content: flex-end; align-items: stretch; height: 100%; gap: 3px; }
+  .tok-bar { border-radius: 4px 4px 2px 2px; background: var(--panel3); border: 1px solid var(--border); min-height: 4px; transition: height .25s, background .2s, border-color .2s; }
+  .tok-bar.sel { background: linear-gradient(180deg, var(--green2), var(--green)); border-color: var(--green); }
+  .tok-bar.cand { background: rgba(251,191,36,.35); border-color: var(--amber); }
+  .tok-idx { text-align: center; font-family: ui-monospace, monospace; font-size: .6rem; color: var(--dim); }
+  .slots { display: grid; grid-template-columns: repeat(8, minmax(0,1fr)); gap: 7px; margin: 10px 0; }
+  @media (max-width: 640px) { .slots { grid-template-columns: repeat(4, minmax(0,1fr)); } }
+  .slot {
+    border: 1px solid var(--border); border-radius: 9px; padding: 8px 6px; text-align: center;
+    background: var(--panel2); font-size: .7rem; transition: all .25s;
+  }
+  .slot.oldest { border-color: var(--amber); background: rgba(251,191,36,.08); }
+  .slot.written { border-color: var(--green); background: rgba(52,211,153,.12); }
+  .slot .sname { font-family: ui-monospace, monospace; color: var(--muted); font-size: .65rem; }
+  .slot .sage { font-size: 1rem; font-weight: 800; color: var(--text); margin: 2px 0; }
+  .slot .slabel { color: var(--dim); font-size: .62rem; }
+  .slot.written .slabel { color: var(--green2); }
+
+  /* Equivalence */
+  .eq-metric { background: rgba(8,14,26,.35); border: 1px solid var(--border); border-radius: 11px; padding: 12px 14px; }
+  .eq-metric .lab { color: var(--muted); font-size: .75rem; text-transform: uppercase; letter-spacing: .07em; }
+  .eq-metric .val { font-size: 1.08rem; font-weight: 700; margin-top: 4px; font-family: ui-monospace, monospace; color: var(--green2); }
+  .eq-metric .note { font-size: .74rem; color: var(--dim); margin-top: 4px; }
+
+  /* Scatter */
+  .chart-wrap { background: rgba(8,14,26,.4); border: 1px solid var(--border); border-radius: 13px; padding: 12px; margin-top: 12px; }
+  #scatter { width: 100%; height: auto; display: block; }
+  .pt { cursor: pointer; transition: r .15s, stroke-width .15s; }
+  .pt:hover { stroke-width: 4; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: .78rem; color: var(--muted); margin-top: 8px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .detail-cards { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; margin-top: 12px; }
+  @media (max-width: 640px) { .detail-cards { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+  .dc { background: rgba(8,14,26,.35); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .dc .k { color: var(--muted); font-size: .7rem; text-transform: uppercase; letter-spacing: .07em; }
+  .dc .v { font-size: 1.18rem; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+  /* Loss chart */
+  #lossChart { width: 100%; height: auto; display: block; }
+  .loss-marker { fill: var(--amber); stroke: #0b1220; stroke-width: 2; }
+  .loss-readout { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; font-size: .86rem; color: var(--muted); margin-top: 8px; }
+  .loss-readout b { color: var(--text); }
+
+  /* Copy button */
+  .code-wrap { position: relative; }
+  .copy-btn { position: absolute; top: 8px; right: 8px; z-index: 2; }
+  .copy-btn.copied { border-color: var(--green); color: var(--green2); }
+
+  /* Power gauge */
+  .gauge-row { display: grid; grid-template-columns: 170px 1fr 120px; gap: 10px; align-items: center; margin: 8px 0; font-size: .84rem; }
+  @media (max-width: 600px) { .gauge-row { grid-template-columns: 110px 1fr 78px; } }
+
+  footer { margin-top: 64px; padding-top: 22px; border-top: 1px solid var(--border); color: var(--muted); font-size: .84rem; }
+  .two-col-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; }
+  @media (max-width: 700px) { .two-col-list { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body class="optimized-mode">
+<div class="wrap">
+
+<header class="hero">
+  <span class="eyebrow">Stage 9 · EIGRN-Human m5 · Interactive Guide</span>
+  <h1>From <span class="grad">7k to 60k tok/s</span><br>without changing the math</h1>
+  <p class="subtitle">
+    How a recurrent episodic-memory model that was <b>launch-bound</b> — not FLOP-bound —
+    was made to train at transformer speed. Every optimization here is implemented in
+    <span class="mono">stage9/experimental/</span> and preserves the original model's
+    parameter names, state dict, and mathematical behavior.
+  </p>
+  <div class="hero-metrics">
+    <div class="metric blue">
+      <div class="big">3.63×</div>
+      <div class="label">eager speedup · B=2, T=1024<br><span class="mono">273 → 75 ms / step</span></div>
+    </div>
+    <div class="metric green">
+      <div class="big">59.8k</div>
+      <div class="label">tok/s compiled · B=8, T=512<br>vs transformer reference ≈52k</div>
+    </div>
+    <div class="metric green">
+      <div class="big">54.9k</div>
+      <div class="label">tok/s real 1k-step training<br>B=12, T=1024 + AdamW, 224 ms/step</div>
+    </div>
+    <div class="metric amber">
+      <div class="big">13.78 GB</div>
+      <div class="label">measured peak VRAM · B=14, T=1024<br>compiled · 60.8k tok/s</div>
+    </div>
+    <div class="metric purple">
+      <div class="big">1.6e-6</div>
+      <div class="label">max logit diff · GPU fp32<br>same math, different kernel order</div>
+    </div>
+  </div>
+  <p class="small muted" style="margin-top:14px">
+    All figures measured on a single RTX 5070 Ti 16 GB, bf16 autocast, canonical m5 config
+    (<span class="mono">d=768, L=16, G=64, N=128, d_k=64, C=256</span>), under the shared GPU lock.
+  </p>
+</header>
+
+<nav class="toc">
+  <a href="#story">30-sec story</a>
+  <a href="#pipeline">Pipeline map</a>
+  <a href="#compile">1 · Compile fix</a>
+  <a href="#read">2 · One read</a>
+  <a href="#scan">3 · Global scan</a>
+  <a href="#gemm">4 · Stacked GEMMs</a>
+  <a href="#gate">5 · Coactiv. gate</a>
+  <a href="#write">6 · Fused write</a>
+  <a href="#small">7 · Small wins</a>
+  <a href="#equiv">8 · Equivalence</a>
+  <a href="#perf">9 · Perf playground</a>
+  <a href="#train">10 · 1k-step run</a>
+  <a href="#math">Math sheet</a>
+  <a href="#limits">Guardrails</a>
+</nav>
+
+<!-- ====================================================================== -->
+<section id="story">
+  <div class="sec-head"><span class="sec-num">01</span><h2>The 30-second story</h2></div>
+  <p class="lead">
+    EIGRN-Human's dense math is almost identical in size to the transformer baseline
+    (~0.9 GFLOP/token fwd+bwd), yet eager m5 ran ~4× slower. Why? The profiler said it plainly:
+    <b>the GPU was waiting on Python and thousands of tiny kernel launches.</b>
+  </p>
+  <div class="grid3">
+    <div class="card flat">
+      <span class="pill red">Diagnosis</span>
+      <h4 style="margin-top:10px">Launch &amp; Python bound</h4>
+      <p class="small muted">At B=1, T=1024: <b>30,023</b> CUDA events; CPU self-time 385.7 ms vs summed CUDA self-time 56.6 ms. The memory path alone was ~69% of the step.</p>
+    </div>
+    <div class="card flat">
+      <span class="pill amber">What was wasted</span>
+      <h4 style="margin-top:10px">Redundant &amp; dead work</h4>
+      <p class="small muted">The m5 memory read was computed <b>twice</b> per chunk; the recurrence scan ran inside the chunk loop; autograd tracked a memory write that was immediately detached; full-sequence stats were concatenated every chunk.</p>
+    </div>
+    <div class="card flat">
+      <span class="pill green">The fix</span>
+      <h4 style="margin-top:10px">Fuse + hoist + compile</h4>
+      <p class="small muted">Remove duplicate work, batch/stack GEMMs, move exact kernels into fused Triton, and compile the <b>real</b> training entry point (<span class="mono">forward_train</span>) instead of a no-op <span class="mono">model</span> wrapper.</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <h4>Where eager time was going <span class="pill blue">measured profiles</span></h4>
+    <div class="stat-row">
+      <div class="muted">CUDA events (B=2, T=512)</div>
+      <div class="bar-track"><div class="bar-fill red" data-w="100"></div></div>
+      <div class="bar-val">17,479 m5</div>
+    </div>
+    <div class="stat-row">
+      <div class="muted">…transformer m0</div>
+      <div class="bar-track"><div class="bar-fill blue" data-w="8.5"></div></div>
+      <div class="bar-val">1,485</div>
+    </div>
+    <div class="stat-row">
+      <div class="muted">CPU events (B=2, T=512)</div>
+      <div class="bar-track"><div class="bar-fill red" data-w="100"></div></div>
+      <div class="bar-val">92,518 m5</div>
+    </div>
+    <div class="stat-row">
+      <div class="muted">…transformer m0</div>
+      <div class="bar-track"><div class="bar-fill blue" data-w="9"></div></div>
+      <div class="bar-val">8,299</div>
+    </div>
+    <div class="stat-row">
+      <div class="muted">Self time (B=1, T=1024)</div>
+      <div class="bar-track"><div class="bar-fill amber" data-w="100"></div></div>
+      <div class="bar-val">385.7 ms CPU</div>
+    </div>
+    <div class="stat-row">
+      <div class="muted">…summed CUDA kernels</div>
+      <div class="bar-track"><div class="bar-fill green" data-w="14.7"></div></div>
+      <div class="bar-val">56.6 ms</div>
+    </div>
+    <div class="stat-row">
+      <div class="muted">Memory path share</div>
+      <div class="bar-track"><div class="bar-fill purple" data-w="69"></div></div>
+      <div class="bar-val">69% of step</div>
+    </div>
+    <p class="small muted" style="margin-top:8px">
+      Also measured: scan backward emitted <b>1,056</b> <span class="mono">CatArrayBatchedCopy</span> kernels at B=2/T=512
+      (Hillis–Steele in pure PyTorch), plus ~1,171 fp32→bf16 and 675 bf16→fp32 casts.
+    </p>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="pipeline">
+  <div class="sec-head"><span class="sec-num">02</span><h2>One layer, before vs after</h2></div>
+  <p>
+    Click any stage to inspect what the baseline does and what the optimized implementation does.
+    Toggle the whole pipeline between <b>Baseline</b> and <b>Optimized</b>, or press <b>Play</b> to walk through it.
+  </p>
+  <div class="controls">
+    <button class="btn active" id="pipeOptBtn">Optimized m5</button>
+    <button class="btn" id="pipeBaseBtn">Baseline m5</button>
+    <button class="btn small" id="pipePlayBtn">▶ Play flow</button>
+    <span class="small muted" id="pipeModeHint">Showing implemented optimizations</span>
+  </div>
+  <div class="pipe-grid" id="pipeGrid"></div>
+  <div class="card flat" id="pipeDetail"></div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="compile">
+  <div class="sec-head"><span class="sec-num">03</span><h2>Optimization 1 — Compile the real entry point</h2></div>
+  <p class="lead">
+    The single biggest win was a one-line bug: <code>torch.compile(model)</code> compiles
+    <code>nn.Module.forward</code>, but EIGRN has no <code>forward</code> — training calls
+    <code>model.forward_train(x, y)</code>. The compiled wrapper was never called.
+  </p>
+  <div class="code-wrap">
+    <button class="btn small copy-btn" data-copy="code-compile">Copy</button>
+    <pre id="code-compile"><code><span class="cm"># ❌ silently a no-op for EIGRN: training never calls model.forward</span>
+model = torch.compile(model, fullgraph=<span class="kw">True</span>)
+
+<span class="cm"># ✅ compile what the training loop actually calls</span>
+model.forward_train = torch.compile(model.forward_train, fullgraph=<span class="kw">True</span>)</code></pre>
+  </div>
+  <div class="card">
+    <div class="controls" style="margin-top:0">
+      <span class="small muted">Workload:</span>
+      <button class="btn small active" data-compile-work="b2">B=2, T=512</button>
+      <button class="btn small" data-compile-work="b8">B=8, T=512</button>
+      <span class="small muted" id="compileNote"></span>
+    </div>
+    <div class="hbar-row">
+      <div>Wrong target · <span class="mono">compile(model)</span></div>
+      <div><div class="hbar bad" id="compileWrongBar"></div></div>
+      <div class="bar-val" id="compileWrongVal">—</div>
+    </div>
+    <div class="hbar-row">
+      <div>Right target · <span class="mono">compile(forward_train)</span></div>
+      <div><div class="hbar good" id="compileRightBar"></div></div>
+      <div class="bar-val" id="compileRightVal">—</div>
+    </div>
+    <div class="grid3" style="margin-top:14px">
+      <div class="eq-metric"><div class="lab">Speedup</div><div class="val" id="compileSpeedup">—</div><div class="note" id="compileSpeedNote"></div></div>
+      <div class="eq-metric"><div class="lab">Throughput</div><div class="val" id="compileToks">—</div><div class="note">tokens / second (fwd+CE+bwd)</div></div>
+      <div class="eq-metric"><div class="lab">Result</div><div class="val" style="font-size:.9rem" id="compileResult">—</div><div class="note">default mode, fullgraph=True</div></div>
+    </div>
+    <p class="small muted" style="margin-top:12px">
+      <b>Caveat:</b> compile time scales with the unrolled chunk count <code>S = T / C</code>
+      (fullgraph unrolls the chunk loop and all 16 layers). For very long T, compile a per-chunk helper.
+      <code>reduce-overhead</code> CUDA graphs are not used yet because they conflict with the
+      <code>_record_sparsity</code> buffer mutation; <code>mode="default"</code> works cleanly.
+    </p>
+  </div>
+  <div class="callout green">
+    <b>Why this reaches transformer level:</b> compiled baseline at B=8/T=512 hit <b>54.1k tok/s / 48.5 TFLOPS</b>,
+    matching the transformer m0 reference (~52.5k tok/s / 48.8 TFLOPS). Adding the fused prototype pushes it to
+    <b>59.8k tok/s</b>.
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="read">
+  <div class="sec-head"><span class="sec-num">04</span><h2>Optimization 2 — Compute the memory read once</h2></div>
+  <p>
+    In m5, the reference path called <code>_read_raw(Q_s, mem)</code> once for logits,
+    then called <code>read_chunk(Q_s, mem)</code>, which recomputes <code>_read_raw</code> again.
+    That duplicated the entire <span class="mono">Q·Kᵀ</span> matmul, age penalty, and temporal
+    <span class="mono">phi</span> MLP <b>every chunk, every layer</b>.
+  </p>
+  <div class="controls">
+    <button class="btn" id="dedupBtn">Remove duplicate read</button>
+    <span class="pill green saved-badge">one full read eliminated per chunk ✓</span>
+  </div>
+  <div id="readDemo">
+    <div class="lane dup-lane" id="readLane1">
+      <div class="lane-title">Read #1 — logits (baseline)</div>
+      <div class="flow">
+        <span class="node">Q_s</span><span class="arrow">→</span>
+        <span class="node">Q·Kᵀ/√d_k</span><span class="arrow">→</span>
+        <span class="node">− λ_age·age</span><span class="arrow">→</span>
+        <span class="node">+ temporal φ(Δt)</span><span class="arrow">→</span>
+        <span class="node">logits</span>
+      </div>
+    </div>
+    <div class="lane dup-lane" id="readLane2">
+      <div class="lane-title">Read #2 — weights, surprise &amp; P_mem (recomputed inside read_chunk)</div>
+      <div class="flow">
+        <span class="node">Q_s</span><span class="arrow">→</span>
+        <span class="node">Q·Kᵀ/√d_k</span><span class="arrow">→</span>
+        <span class="node">− λ_age·age</span><span class="arrow">→</span>
+        <span class="node">+ temporal φ(Δt)</span><span class="arrow">→</span>
+        <span class="node">logits (again!)</span>
+      </div>
+    </div>
+    <div class="lane" id="readLaneOpt">
+      <div class="lane-title">Optimized — one fused Triton kernel</div>
+      <div class="flow">
+        <span class="node" style="border-color:var(--green)">Q_s, K, ages, time_bias</span><span class="arrow">→</span>
+        <span class="node" style="border-color:var(--green)">logits + thresholded softmax W + surprise</span><span class="arrow">→</span>
+        <span class="node" style="border-color:var(--green)">P_mem | K_matched = W @ [M | K]</span>
+      </div>
+      <div class="scan-caption">Fused forward + fused Triton backward for dQ and d(time_score). Measured 2.1× per-chunk fwd+bwd.</div>
+    </div>
+  </div>
+  <div class="formula">
+    <span class="lbl">Read</span>
+    logits = QKᵀ / √d_k − λ_age · age + 4·tanh(φ(log1p(Δt)))
+    &nbsp;&nbsp;·&nbsp;&nbsp; W = thresholded_softmax(logits) &nbsp;&nbsp;·&nbsp;&nbsp; P_mem = W M &nbsp;&nbsp;·&nbsp;&nbsp; surprise = 1 − max(W)
+  </div>
+  <p class="small muted">
+    The read kernel also folds the temporal slot bias into the logits and computes surprise as
+    <code>1 − exp(max(logits) − logsumexp(logits))</code>, avoiding materializing a full softmax tensor.
+  </p>
+</section>
+
+<!-- ====================================================================== -->
+<section id="scan">
+  <div class="sec-head"><span class="sec-num">05</span><h2>Optimization 3 — Hoist the scan out of the chunk loop</h2></div>
+  <p>
+    The recurrent hidden state evolves as <span class="mono">h_t = A_t ⊙ h_{t-1} + (1−A_t) ⊙ Ũ_t</span>.
+    Memory read/write and routing depend only on <span class="mono">Q, K, P_tok</span> —
+    <b>they never depend on h</b>. So instead of running S separate scans while carrying state from chunk to chunk,
+    the optimized loop computes all chunk biases first and runs <b>one global scan per layer</b> over all T tokens.
+  </p>
+  <div class="controls">
+    <label class="slider">chunks S = <input type="range" id="scanS" min="1" max="8" value="4" step="1"> <output id="scanSOut">4</output></label>
+    <button class="btn small" id="scanPlayBtn">▶ Animate scan</button>
+    <span class="small muted" id="scanStatus">T = S × C · C = 256</span>
+  </div>
+  <div class="grid2">
+    <div class="card flat">
+      <h4 style="color:var(--red)">Baseline · scan inside chunk loop</h4>
+      <div class="scan-track" id="scanBaseTrack"></div>
+      <div class="scan-caption" id="scanBaseCaption"></div>
+    </div>
+    <div class="card flat">
+      <h4 style="color:var(--green2)">Optimized · one global scan</h4>
+      <div class="scan-global" id="scanOptTrack"></div>
+      <div class="scan-caption" id="scanOptCaption"></div>
+    </div>
+  </div>
+  <div class="formula">
+    <span class="lbl">Associative operator</span>
+    (a<sub>L</sub>, b<sub>L</sub>) ∘ (a<sub>R</sub>, b<sub>R</sub>) = (a<sub>L</sub>a<sub>R</sub>, &nbsp;a<sub>R</sub>b<sub>L</sub> + b<sub>R</sub>)
+    &nbsp;&nbsp;⇒&nbsp;&nbsp; the scan is independent of how T is split into chunks.
+  </div>
+  <div class="grid3">
+    <div class="eq-metric"><div class="lab">Scan fwd+bwd</div><div class="val">33.3×</div><div class="note">8.3 → 0.2 ms · B=8, T=1024, D=768</div></div>
+    <div class="eq-metric"><div class="lab">Baseline backward</div><div class="val" style="color:var(--red)">1,056</div><div class="note">CatArrayBatchedCopy kernels at B=2/T=512</div></div>
+    <div class="eq-metric"><div class="lab">New backward</div><div class="val">reverse suffix scan</div><div class="note">Triton forward + Triton adjoint, saved fp32 states</div></div>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="gemm">
+  <div class="sec-head"><span class="sec-num">06</span><h2>Optimization 4 — Stack projections into fewer, bigger GEMMs</h2></div>
+  <p>
+    Six token-wise linear layers read the <em>same</em> normalized input <span class="mono">z = norm1(x)</span>:
+    <span class="mono">W_u, W_a, W_q, W_k, W_c, W_beta</span>. The optimized code concatenates their weights and biases
+    into one <span class="mono">768 → 1792</span> GEMM. Likewise SwiGLU's gate and up projections become one
+    <span class="mono">768 → 6144</span> GEMM.
+  </p>
+  <div class="controls">
+    <button class="btn active" id="gemmSeparateBtn">Separate GEMMs</button>
+    <button class="btn" id="gemmPackedBtn">Packed GEMMs</button>
+    <span class="pill blue" id="gemmCount">8 GEMMs / layer</span>
+  </div>
+  <div class="card flat">
+    <div id="gemmSeparate">
+      <div class="small muted">Projections (6 separate launches)</div>
+      <div class="gemm-boxes">
+        <span class="gbox proj">W_u · 768→768</span>
+        <span class="gbox proj">W_a · 768→768</span>
+        <span class="gbox proj">W_q · 768→64</span>
+        <span class="gbox proj">W_k · 768→64</span>
+        <span class="gbox proj">W_c · 768→64</span>
+        <span class="gbox proj">W_beta · 768→64</span>
+      </div>
+      <div class="small muted">FFN (2 more launches)</div>
+      <div class="gemm-boxes">
+        <span class="gbox ffn">w_gate · 768→3072</span>
+        <span class="gbox ffn">w_up · 768→3072</span>
+      </div>
+    </div>
+    <div id="gemmPacked" class="hidden">
+      <div class="small muted">Projections (1 stacked launch, output split 768+768+64+64+64+64 = 1792)</div>
+      <div class="gemm-boxes">
+        <span class="gbox big">[W_u | W_a | W_q | W_k | W_c | W_beta] · 768→1792</span>
+      </div>
+      <div class="small muted">FFN (1 stacked launch, output split 3072+3072)</div>
+      <div class="gemm-boxes">
+        <span class="gbox big ffn">[w_gate | w_up] · 768→6144</span>
+      </div>
+    </div>
+    <p class="small muted" style="margin-top:10px">
+      Measured projection fusion alone: <b>1.33–1.35×</b> faster on a single layer forward.
+      Weights are cached across optimizer updates via parameter <code>_version</code>; when compiling,
+      the concatenation is rebuilt inside the graph so optimizer updates are always seen.
+      The full bias vector preserves the exact bf16 autocast rounding of the six original linears.
+    </p>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="gate">
+  <div class="sec-head"><span class="sec-num">07</span><h2>Optimization 5 — Fuse the co-activation gate</h2></div>
+  <p>
+    In m5 (<code>coactivate=True</code>) the output is additive:
+    current token route + confidence-scaled memory route.
+    The baseline called the routing controller three times and materialized
+    <code>(B, C, D)</code> masks with <code>repeat_interleave</code>. The optimized gate stays at block level
+    <code>(B, C, G)</code> and applies the D-channel gate via reshape-broadcast, then fuses the
+    forward and backward into one Triton kernel each.
+  </p>
+  <div class="formula">
+    <span class="lbl">Co-activation</span>
+    Ũ = U ⊙ ( m_tok + gain ⊙ m_mem ), &nbsp;&nbsp; gain = 1 − surprise, &nbsp;&nbsp; m_tok = 1[P_tok &gt; τ], &nbsp;&nbsp; m_mem = 1[P_mem &gt; τ]
+  </div>
+  <div class="card">
+    <div class="controls" style="margin-top:0">
+      <label class="slider">surprise = <input type="range" id="coactSurp" min="0" max="1" step="0.01" value="0.70"> <output id="coactSurpOut">0.70</output></label>
+      <label class="slider">τ = <input type="range" id="coactTau" min="0.1" max="0.9" step="0.01" value="0.50"> <output id="coactTauOut">0.50</output></label>
+      <button class="btn small" id="coactRegenBtn">↻ Resample probabilities</button>
+    </div>
+    <div class="small muted" id="coactSummary"></div>
+    <div class="coact-grid" id="coactGrid"></div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--accent)"></i> P_tok bar</span>
+      <span><i class="dot" style="background:var(--amber)"></i> P_mem bar</span>
+      <span><i class="dot" style="background:var(--green)"></i> output multiplier</span>
+      <span>16 of 64 gate blocks shown for clarity</span>
+    </div>
+    <p class="small muted" style="margin-top:10px">
+      Allocation win: the old <code>repeat_interleave</code> created 3× <code>(B,C,D)</code> masks per chunk;
+      the new path keeps <code>(B,C,G)</code> and divides the expansion factor <code>D/G = 12×</code>.
+      The Triton gate replaces ~15–25 elementwise launches per chunk with one forward + one backward kernel.
+    </p>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="write">
+  <div class="sec-head"><span class="sec-num">08</span><h2>Optimization 6 — Fused, detached memory write</h2></div>
+  <p>
+    The carried memory state is <b>detached at every chunk boundary</b>, so autograd through the write was
+    dead work. The optimized path runs the write under <code>torch.no_grad()</code>,
+    fuses <code>dM</code> and <code>dK</code> into one augmented contraction, and performs decay, RMS-norm,
+    age reset, surprise-gated top-k insertion, and LRU eviction inside two forward-only Triton kernels.
+  </p>
+  <div class="formula">
+    <span class="lbl">Write</span>
+    M ← clamp(γ<sup>C</sup>M + η·dM, 0, 1) &nbsp;·&nbsp; K ← RMSNorm(K + η·dK) &nbsp;·&nbsp;
+    candidates = top-k(surprise), kept if surprise &gt; threshold &nbsp;·&nbsp; evict oldest slots
+  </div>
+  <div class="card">
+    <div class="controls" style="margin-top:0">
+      <label class="slider">write_threshold = <input type="range" id="writeThresh" min="0" max="1" step="0.01" value="0.30"> <output id="writeThreshOut">0.30</output></label>
+      <label class="slider">write_topk = <input type="range" id="writeK" min="1" max="4" step="1" value="3"> <output id="writeKOut">3</output></label>
+      <span class="pill green" id="writeKept">0 kept</span>
+    </div>
+    <div class="small muted">Chunk token surprise scores (higher = more novel):</div>
+    <div class="token-bars" id="writeTokens"></div>
+    <div class="small muted">Memory slots (age = chunks since last hit; larger = older):</div>
+    <div class="slots" id="writeSlots"></div>
+    <div class="controls">
+      <button class="btn green" id="writeApplyBtn">Apply write to oldest slots</button>
+      <button class="btn small" id="writeResetBtn">Reset</button>
+      <span class="small muted" id="writeStatus"></span>
+    </div>
+    <p class="small muted" style="margin-top:10px">
+      Baseline: 3-candidate Python loop with repeated clones and <code>index_put</code> scatters, plus
+      running the whole update in autograd before immediately detaching. Optimized: measured
+      <b>9.7×</b> faster write (<b>966 → 99 µs / chunk</b> at B=8, C=256, N=128, d_k=G=64).
+    </p>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="small">
+  <div class="sec-head"><span class="sec-num">09</span><h2>Optimization 7 — Small wins that remove launches</h2></div>
+  <div class="grid2">
+    <div class="card flat">
+      <span class="pill blue">Fused cosine</span>
+      <h4 style="margin-top:10px">One kernel instead of normalize + mul + sum</h4>
+      <p class="small muted">
+        Key alignment computes row-wise cosine similarity between <code>Q_norm</code> and <code>K_matched</code>.
+        Baseline used two <code>F.normalize</code> calls, a multiply, and a sum with their autograd nodes.
+        <code>opt_cos.py</code> implements one Triton forward + one backward kernel.
+      </p>
+    </div>
+    <div class="card flat">
+      <span class="pill purple">Temporal lookup table</span>
+      <h4 style="margin-top:10px">Evaluate the tiny φ MLP once per layer</h4>
+      <p class="small muted">
+        For fresh states, relative chunk ages take only integer values <code>0 … S−1</code> (plus the clamped
+        empty-slot age). Instead of running <code>phi</code> on every chunk × slot, evaluate it once on an
+        <code>(S+1)</code> table and gather per chunk.
+      </p>
+      <div class="controls">
+        <label class="slider">chunks S = <input type="range" id="lutS" min="1" max="16" value="4" step="1"> <output id="lutSOut">4</output></label>
+      </div>
+      <div class="stat-row"><div class="muted">Baseline φ evals / batch</div><div class="bar-track"><div class="bar-fill red" id="lutBaseBar"></div></div><div class="bar-val" id="lutBaseVal">512</div></div>
+      <div class="stat-row"><div class="muted">Optimized φ evals / batch</div><div class="bar-track"><div class="bar-fill green" id="lutOptBar"></div></div><div class="bar-val" id="lutOptVal">5</div></div>
+      <p class="small muted" id="lutRatio"></p>
+    </div>
+    <div class="card flat">
+      <span class="pill green">Scalar aux &amp; sparsity</span>
+      <h4 style="margin-top:10px">No full-T concatenations per chunk</h4>
+      <p class="small muted">
+        <code>P_s</code>, hard-block counts, cosine, and key-alignment sums are reduced once per layer over
+        <code>(B,T,…)</code> instead of concatenating <code>p_soft / m_eff / cos / conf</code> every chunk.
+        This removed many <code>SliceBackward</code> and <code>cat</code> autograd nodes.
+      </p>
+    </div>
+    <div class="card flat">
+      <span class="pill amber">Fused contracts &amp; norms</span>
+      <h4 style="margin-top:10px">One bmm for paired contractions</h4>
+      <p class="small muted">
+        Memory read computes <code>P_mem</code> and <code>K_matched</code> with one
+        <code>W @ [M | K]</code> bmm instead of two einsums. Write fuses <code>dM</code> and <code>dK</code>
+        into one <code>[m_write | K_in]</code> contraction. RMSNorm uses <code>F.rms_norm</code> directly.
+        <code>K_in</code> is detached early, matching the baseline's zero gradient for <code>W_k</code>.
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="equiv">
+  <div class="sec-head"><span class="sec-num">10</span><h2>Optimization 8 — Math preserved: equivalence explorer</h2></div>
+  <p>
+    The optimized model patches an existing <code>EIGRN</code> instance in place, so parameter names and
+    <code>state_dict</code> keys are unchanged. The transformed equations are algebraically exact; the only
+    differences are floating-point operation order and bf16 rounding. Click a configuration:
+  </p>
+  <div class="controls" id="eqTabs">
+    <button class="btn active" data-eq="cpu">CPU fp32</button>
+    <button class="btn" data-eq="gpufp32">GPU fp32</button>
+    <button class="btn" data-eq="gpubf16">GPU bf16</button>
+    <button class="btn" data-eq="compiled">Compiled bf16</button>
+    <button class="btn" data-eq="step">prefill vs step</button>
+  </div>
+  <div class="grid2" id="eqGrid"></div>
+  <div class="callout green" id="eqNote"></div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="perf">
+  <div class="sec-head"><span class="sec-num">11</span><h2>Optimization 9 — Throughput &amp; VRAM playground</h2></div>
+  <p>
+    Click a point in the scatter plot or a scenario chip. The shaded band is the <b>12–14 GB</b> VRAM target;
+    the dashed line is the transformer m0 reference (~52k tok/s). Note the plateau: going from B=8 to B=14
+    costs +62% VRAM for only ~1.8% more tokens/s — raw batch scaling is no longer the bottleneck.
+  </p>
+  <div class="chart-wrap">
+    <svg id="scatter" viewBox="0 0 860 370" role="img" aria-label="Tokens per second versus peak VRAM"></svg>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--red)"></i> Baseline eager</span>
+      <span><i class="dot" style="background:var(--accent)"></i> Optimized eager</span>
+      <span><i class="dot" style="background:var(--green)"></i> Optimized compiled</span>
+      <span><i class="dot" style="background:var(--purple)"></i> Baseline compiled</span>
+      <span><i class="dot" style="background:#cbd5e1"></i> Transformer m0 ref</span>
+    </div>
+    <div class="controls" style="margin-bottom:0">
+      <button class="btn small" data-pt="o2">Eager 3.63×</button>
+      <button class="btn small" data-pt="oc2s">Compiled 42.3k</button>
+      <button class="btn small" data-pt="oc8s">Compiled 59.8k</button>
+      <button class="btn small" data-pt="oc14">13.78 GB target</button>
+      <button class="btn small" data-pt="oc12">Training batch</button>
+      <button class="btn small" data-pt="transformer">Transformer ref</button>
+    </div>
+    <div class="detail-cards" id="ptDetail"></div>
+    <p class="small muted" id="ptNote" style="margin:10px 0 0"></p>
+  </div>
+
+  <h3>About “100% GPU utilization”</h3>
+  <p class="small">
+    On this machine <code>nvidia-smi</code>'s <code>utilization.gpu</code> counter reads <b>12–13%</b> even during a
+    pure bf16 matmul benchmark doing <b>92 TFLOPS</b> at the <b>305 W</b> power cap — it is not a literal percentage here.
+    Use power draw and achieved TFLOPS as sanity checks instead:
+  </p>
+  <div class="card flat">
+    <div class="gauge-row">
+      <div class="muted">Matmul calibration</div>
+      <div class="bar-track"><div class="bar-fill purple" data-w="100"></div></div>
+      <div class="bar-val">92 TFLOPS · 305 W</div>
+    </div>
+    <div class="gauge-row">
+      <div class="muted">Compiled m5 B=14</div>
+      <div class="bar-track"><div class="bar-fill green" data-w="60"></div></div>
+      <div class="bar-val">≈55 TFLOPS · 260 W</div>
+    </div>
+    <p class="small muted" style="margin-top:8px">
+      So the B=14 compiled run is at ~85% of the power cap and ~60% of the measured matmul ceiling —
+      real headroom remains, but it is not 8×. The next levers are bigger chunks after fixing decay semantics
+      (<code>C=512/1024</code> cuts S from 4→2/1), CUDA graphs/max-autotune, and fusing the remaining launches.
+    </p>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="train">
+  <div class="sec-head"><span class="sec-num">12</span><h2>Real 1k-step training run</h2></div>
+  <p>
+    The optimized m5 model was wired into <code>stage9/train.py</code> with <code>--optimized --compile</code>
+    and trained for 1,000 steps on FineWeb-Edu tokens:
+    <b>B=12, T=1024, AdamW, lr 3e-4, warmup 100</b> (12,288 tokens/step, 12.3M tokens total).
+    Steady state: <b>54.9–55.3k tok/s</b>, <b>~224 ms/step</b>, ~5.2 minutes total including compile.
+  </p>
+  <div class="card">
+    <svg id="lossChart" viewBox="0 0 820 280" role="img" aria-label="Training loss over 1000 steps"></svg>
+    <div class="controls">
+      <label class="slider">step = <input type="range" id="lossStep" min="0" max="39" value="39" step="1"> <output id="lossStepOut">1000</output></label>
+    </div>
+    <div class="loss-readout">
+      <span>loss <b id="lossVal">—</b></span>
+      <span>bpb <b id="bpbVal">—</b></span>
+      <span>sparsity <b id="sparVal">—</b></span>
+      <span>grad norm <b id="gnormVal">—</b></span>
+    </div>
+    <p class="small muted" style="margin-top:8px">
+      Loss fell 9.34 → 5.11; bpb 3.15 → 1.74; sparsity tightened 0.428 → 0.335 as gates learned.
+      Val was disabled in this quick run to avoid recompiling for a different batch shape.
+    </p>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="math">
+  <div class="sec-head"><span class="sec-num">13</span><h2>Math cheat sheet</h2></div>
+  <p class="small muted">The exact equations behind the optimizations. Variables: B batch, T tokens, C chunk size, S=T/C, D=768, G=64, d_k=64, N=128 slots, τ=0.5.</p>
+  <div class="grid2">
+    <div class="card flat">
+      <h4>Gated recurrence &amp; scan</h4>
+      <div class="formula">h_t = A_t ⊙ h_{t-1} + (1−A_t) ⊙ Ũ_t<br>A_t = σ(W_a z_t), &nbsp;U_t = W_u z_t</div>
+      <p class="small muted">Associative solve over T is independent of chunk boundaries; one global scan replaces S chunk scans.</p>
+    </div>
+    <div class="card flat">
+      <h4>Episodic read</h4>
+      <div class="formula">logits = QKᵀ/√d_k − λ_age·age + 4·tanh(φ(log1p(Δt)))<br>W = softmax_threshold(logits); &nbsp;P_mem = W M<br>surprise = 1 − max(W)</div>
+      <p class="small muted">Threshold read keeps every slot above <code>read_threshold=0.5</code>; if all are below, baseline returns uniform weights.</p>
+    </div>
+    <div class="card flat">
+      <h4>Co-activation routing</h4>
+      <div class="formula">m_tok = STE(P_tok &gt; τ), &nbsp;m_mem = STE(P_mem &gt; τ)<br>Ũ_t = U_t ⊙ (m_tok + (1−surprise)·m_mem)</div>
+      <p class="small muted">STE = hard forward value + soft gradient. <code>coactivate</code> uses additive graded paths instead of a single β-blend.</p>
+    </div>
+    <div class="card flat">
+      <h4>Memory write (m5)</h4>
+      <div class="formula">M ← clamp(γ<sup>C</sup>M + η Σ W·m_eff·(1−surprise), 0, 1)<br>K ← RMSNorm(K + η Σ W·K_in·(1−surprise))<br>top-k surprise &gt; 0.3 → overwrite oldest slots</div>
+      <p class="small muted">State is detached each chunk; W_k receives no gradient in this detach policy. Decay is per-token documented but code applies γ<sup>C</sup> per chunk.</p>
+    </div>
+    <div class="card flat">
+      <h4>Aux losses &amp; FFN</h4>
+      <div class="formula">sparse = λ_sparse · (mean(P_s) − ρ)²<br>key_align = −λ_aux · mean(cos(Q, K_matched)·conf)<br>FFN: W_down(SiLU(W_gate z) ⊙ W_up z)</div>
+      <p class="small muted">Optimized reductions are scalar sums instead of concatenating full-T tensors; stacked gate+up GEMM computes both projections in one launch.</p>
+    </div>
+    <div class="card flat">
+      <h4>Complexity &amp; shapes</h4>
+      <div class="formula">B=2, T=1024, C=256 ⇒ S=4 chunks<br>projection GEMM: (B·T, 768) × (768, 1792)<br>memory read: W(B, C, N) @ [M|K]</div>
+      <p class="small muted">Larger chunks reduce sequential depth; larger batch increases VRAM almost linearly (8.5→13.8 GB from B=8→14 at T=1024 compiled).</p>
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="limits">
+  <div class="sec-head"><span class="sec-num">14</span><h2>Guardrails: what was &amp; wasn't changed</h2></div>
+  <div class="grid2">
+    <div class="card flat">
+      <span class="pill green">Preserved</span>
+      <h4 style="margin-top:10px">Behavioral equivalence</h4>
+      <ul class="small muted">
+        <li>Same weights, parameter names, and <code>state_dict</code> — patch is in-place.</li>
+        <li>Exact algebraic rewrites; CPU fp32 logit diff ≤ 2.1e-6, loss diff 0, grad diff ≤ 5e-8.</li>
+        <li>GPU fp32 logit diff ≤ 1.55e-6; bf16 autocast differences are only rounding (~0.039 max, 4.9e-4 CE).</li>
+        <li>Prefill vs step stateful check: 1.2e-6 max logit diff.</li>
+      </ul>
+    </div>
+    <div class="card flat">
+      <span class="pill amber">Intentionally left alone</span>
+      <h4 style="margin-top:10px">Quality/recall issues for the next phase</h4>
+      <ul class="small muted">
+        <li><code>gamma**chunk_size = 0.95**256 ≈ 2e-6</code> wipes masks every chunk; temporal decay is chunk-unit in train vs token-unit in decode.</li>
+        <li><code>W_k</code> gets zero gradient under the detached write policy; <code>W_beta</code> is dead under <code>coactivate</code>.</li>
+        <li>All-below-threshold uniform read fallback marks every slot hit and collapses LRU.</li>
+        <li>Actual m5 chunk size is 256 (some docs said 64).</li>
+      </ul>
+    </div>
+    <div class="card flat">
+      <span class="pill blue">Still on the table</span>
+      <h4 style="margin-top:10px">Next performance levers</h4>
+      <ul class="small muted">
+        <li>CUDA graphs / <code>reduce-overhead</code> after making sparsity accounting graph-safe; <code>max-autotune</code>.</li>
+        <li>Chunk size 512/1024 after making decay token-consistent — cuts S at T=1024 from 4 to 2 or 1.</li>
+        <li>Per-chunk compiled helper for long T (compile time scales with S).</li>
+        <li>Aux-skip fast path when <code>aux_weight == 0</code>; remaining cast/copy kernels.</li>
+      </ul>
+    </div>
+    <div class="card flat">
+      <span class="pill purple">Files</span>
+      <h4 style="margin-top:10px">Where the implementation lives</h4>
+      <ul class="small muted">
+        <li><code>stage9/experimental/opt_m5.py</code> — optimized block/model path + patch/compile helpers</li>
+        <li><code>opt_kernels.py</code> — fused read, write, global scan fwd+bwd</li>
+        <li><code>opt_gate.py</code>, <code>opt_cos.py</code> — fused gate and cosine</li>
+        <li><code>compare_m5.py</code>, <code>bench_m5.py</code> — equivalence and benchmark scripts</li>
+        <li><code>stage9/train.py</code> — <code>--optimized --compile</code> wired in</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ====================================================================== -->
+<section id="repro">
+  <div class="sec-head"><span class="sec-num">15</span><h2>Reproduce it</h2></div>
+  <p class="small muted">All GPU commands are wrapped in the cooperative lock to avoid OOM from concurrent runs:</p>
+  <div class="code-wrap">
+    <button class="btn small copy-btn" data-copy="code-cmds">Copy</button>
+    <pre id="code-cmds"><code><span class="cm"># 1. Equivalence check (GPU)</span>
+python3 stage9/tools/gpu_lock.py run --min-free-gib 6 -- \
+  eigrn/.venv/bin/python stage9/experimental/compare_m5.py \
+  --small --batch 1 --seq 64 --chunk-size 16 --device cuda
+
+<span class="cm"># 2. Bench compiled optimized m5 at the 12-14 GB target</span>
+python3 stage9/tools/gpu_lock.py run --min-free-gib 6 -- \
+  eigrn/.venv/bin/python stage9/experimental/bench_m5.py \
+  --impl opt --batch 14 --seq 1024 --warmup 2 --steps 5 --compile --device cuda
+
+<span class="cm"># 3. The 1k-step training run used in section 12</span>
+python3 stage9/tools/gpu_lock.py run --min-free-gib 6 -- \
+  env PYTHONPATH=stage9/src eigrn/.venv/bin/python -m stage9.train \
+  --optimized --compile --preset human \
+  --data eigrn/data/fwe_bpe_train.bin --val "" \
+  --batch-size 12 --block-size 1024 --grad-accum 1 \
+  --steps 1000 --warmup 100 --log-every 25 \
+  --save-dir stage9/checkpoints/quick1k --device cuda</code></pre>
+  </div>
+</section>
+
+<footer>
+  <p><b>EIGRN-Human m5 · Stage 9 optimization field guide.</b> Generated from the implemented prototype and locked GPU measurements on an RTX 5070 Ti 16 GB. Self-contained single HTML file — no external assets.</p>
+  <p class="small">Sources: <code>stage9/experimental/results.md</code>, <code>stage9/ideas/perf_optimized_prototype.md</code>, <code>stage9/ideas/SUMMARY.md</code>, <code>stage9/results/quick1k_opt_b12_t1024.log</code>.</p>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+  /* ---------- animate bars on load / scroll ---------- */
+  function animateBars() {
+    $$('.bar-fill[data-w]').forEach(el => {
+      el.style.width = '0%';
+      setTimeout(() => { el.style.width = Math.max(0, Math.min(100, parseFloat(el.dataset.w))) + '%'; }, 60);
+    });
+  }
+  window.addEventListener('load', animateBars);
+
+  /* ---------- copy buttons ---------- */
+  $$('.copy-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const el = document.getElementById(btn.dataset.copy);
+      const text = el ? el.innerText : '';
+      const done = () => {
+        btn.textContent = 'Copied ✓';
+        btn.classList.add('copied');
+        setTimeout(() => { btn.textContent = 'Copy'; btn.classList.remove('copied'); }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => {});
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text; document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        document.body.removeChild(ta); done();
+      }
+    });
+  });
+
+  /* ================================================================
+     Pipeline section
+     ================================================================ */
+  const pipeline = [
+    {
+      id: 'proj',
+      title: 'Norm + projections',
+      baseShort: '6 separate Linear shells (Wᵤ,Wₐ,Wq,Wₖ,Wc,Wβ)',
+      optShort: 'one stacked 768→1792 GEMM, cached weights',
+      baseDetail: 'Six independent nn.Linear calls on the same normalized z: six launches and six small GEMMs per layer per step. W_c/W_beta carry biases, the rest do not.',
+      optDetail: '_opt_project concatenates all six weights and a full bias vector into one F.linear(z, Wcat, Bcat), splitting the output [D,D,d_k,d_k,G,G]. Outside torch.compile the stacked weight is cached and invalidated by parameter _version; inside compile it is rebuilt in-graph so optimizer updates are seen. Bias zeros preserve exact bf16 autocast behavior.'
+    },
+    {
+      id: 'read',
+      title: 'Episodic read',
+      baseShort: 'logits computed twice per chunk; 4+ separate ops',
+      optShort: 'one fused Triton kernel (logits+bias+softmax+surprise)',
+      baseDetail: '_read_raw(Q_s, mem) runs for logits, then read_chunk() calls _read_raw again for W, P_mem, and surprise — duplicating QKᵀ, age penalty, and the temporal phi MLP every chunk.',
+      optDetail: 'fused_read_m5 computes content similarity minus age penalty plus prepassed temporal bias, thresholded softmax W, and surprise in one kernel, with a fused Triton backward for dQ and d_time_score. P_mem and K_matched are then one bmm W @ [M | K]. Measured 2.1× per-chunk fwd+bwd.'
+    },
+    {
+      id: 'gate',
+      title: 'Coactivation gate',
+      baseShort: '3 controller calls + repeat_interleave to D',
+      optShort: 'block-level STE + reshape broadcast + fused Triton gate',
+      baseDetail: 'The baseline expands hard masks to (B,C,D) with repeat_interleave, calls the controller for blended/token/memory paths (one expansion is discarded), and runs many elementwise ops per chunk.',
+      optDetail: 'The optimized path keeps masks at (B,C,G), applies the D-channel gate by reshaping U to (B,C,G,D/G) and broadcasting, and fuses forward + backward in opt_gate.py. Formula: U·(m_tok + (1-surprise)·m_mem).'
+    },
+    {
+      id: 'scan',
+      title: 'Recurrence scan',
+      baseShort: 'S per-chunk scans + PyTorch Hillis–Steele backward',
+      optShort: 'one global scan/layer + Triton forward & reverse-suffix backward',
+      baseDetail: 'Because memory evolution does not depend on h, the baseline still runs a scan inside the chunk loop for every chunk, carrying h. Backward uses a pure-PyTorch Hillis–Steele scan that emits 1,056 CatArrayBatchedCopy kernels at B=2/T=512.',
+      optDetail: 'All chunk biases are collected first, then one fused_scan_triton(A, b, h0) over the full T runs per layer. Its backward is an exact Triton reverse suffix scan using saved fp32 forward states. Measured 33.3× faster scan fwd+bwd at B=8,T=1024,D=768.'
+    },
+    {
+      id: 'write',
+      title: 'Memory write',
+      baseShort: 'autograd on detached state; Python top-k loop with clones',
+      optShort: 'no_grad + fused [dM|dK] contraction + 2 Triton write kernels',
+      baseDetail: 'The carried memory state is detached after every chunk, so building an autograd graph through update_chunk is dead work. The baseline also loops over top-k candidates with repeated clones and index_put calls.',
+      optDetail: 'Now under torch.no_grad(); dM and dK are fused into one augmented contraction, and decay/clamp/RMSNorm/age reset/top-k LRU scatter/timestamps run in two forward-only Triton kernels. K_in is detached early, matching the baseline W_k zero-gradient behavior. Measured 9.7× write speedup.'
+    },
+    {
+      id: 'aux',
+      title: 'Aux & sparsity stats',
+      baseShort: 'concatenate full-T p_soft/m_eff/cos/conf per chunk',
+      optShort: 'post-loop scalar sums; fewer slices & autograd nodes',
+      baseDetail: 'The baseline concatenates full-sequence tensors per block and slices per chunk, creating many cat/SliceBackward nodes even when aux_weight is 0.',
+      optDetail: 'The optimized block accumulates P_mem/K_matched/surprise part lists, computes P_s, cosine, key-alignment and hard-block counts as scalar reductions once per layer, and keeps only a tiny stats object. Fewer autograd nodes and memory copies.'
+    },
+    {
+      id: 'ffn',
+      title: 'FFN + residual',
+      baseShort: 'separate gate/up linears + RMSNorm overhead',
+      optShort: 'stacked gate+up 768→6144 GEMM + F.rms_norm',
+      baseDetail: 'SwiGLU does W_gate(z) and W_up(z) as two separate GEMMs, plus separate RMSNorm ops and residual add.',
+      optDetail: '_opt_ffn stacks w_gate and w_up into one 768→6144 GEMM cached by parameter version, then SiLU(gate)·up goes through w_down. RMSNorm uses F.rms_norm with the affine scale preserved.'
+    },
+    {
+      id: 'compile',
+      title: 'Compile + head',
+      baseShort: 'torch.compile(model) is a silent no-op (no forward)',
+      optShort: 'compile forward_train fullgraph=True; tied head',
+      baseDetail: 'EIGRN has no nn.Module.forward. torch.compile(model) wraps a method training never calls, so the graph stayed eager.',
+      optDetail: 'Training calls model.forward_train(ids, targets). Compiling that entry point with fullgraph=True lets Inductor fuse elementwise ops and eliminate much of the eager Python/autograd dispatch. Combined with the kernel rewrites it reaches 59.8k tok/s at B=8/T=512.'
+    }
+  ];
+  let pipeMode = 'opt';
+  let pipeSelected = 'read';
+  let pipeTimer = null;
+
+  function renderPipeline() {
+    const grid = $('#pipeGrid');
+    grid.innerHTML = '';
+    pipeline.forEach((s, i) => {
+      const card = document.createElement('div');
+      card.className = 'pipe-card' + (s.id === pipeSelected ? ' selected' : '');
+      card.dataset.id = s.id;
+      const blurb = pipeMode === 'opt' ? s.optShort : s.baseShort;
+      const tag = pipeMode === 'opt'
+        ? '<span class="tag pill green">optimized</span>'
+        : '<span class="tag pill red">baseline</span>';
+      card.innerHTML = '<div class="num">' + String(i + 1).padStart(2, '0') + '</div>' +
+        '<div class="ptitle">' + s.title + '</div>' +
+        '<div class="pblurb">' + blurb + '</div>' + tag;
+      card.addEventListener('click', () => { pipeSelected = s.id; renderPipeline(); });
+      grid.appendChild(card);
+    });
+    const s = pipeline.find(x => x.id === pipeSelected) || pipeline[0];
+    $('#pipeDetail').innerHTML =
+      '<h4>' + s.title + '</h4>' +
+      '<div class="detail-grid">' +
+        '<div class="detail-box base"><h5>Baseline m5</h5><p>' + s.baseDetail + '</p></div>' +
+        '<div class="detail-box opt"><h5>Optimized m5</h5><p>' + s.optDetail + '</p></div>' +
+      '</div>';
+  }
+  function setPipeMode(mode) {
+    pipeMode = mode;
+    document.body.classList.toggle('optimized-mode', mode === 'opt');
+    document.body.classList.toggle('baseline-mode', mode === 'base');
+    $('#pipeOptBtn').classList.toggle('active', mode === 'opt');
+    $('#pipeBaseBtn').classList.toggle('active', mode === 'base');
+    $('#pipeModeHint').textContent = mode === 'opt'
+      ? 'Showing implemented optimizations'
+      : 'Showing what the original m5 path did';
+    renderPipeline();
+  }
+  $('#pipeOptBtn').addEventListener('click', () => setPipeMode('opt'));
+  $('#pipeBaseBtn').addEventListener('click', () => setPipeMode('base'));
+  $('#pipePlayBtn').addEventListener('click', () => {
+    if (pipeTimer) { clearInterval(pipeTimer); pipeTimer = null; $('#pipePlayBtn').textContent = '▶ Play flow'; return; }
+    let idx = pipeline.findIndex(x => x.id === pipeSelected);
+    $('#pipePlayBtn').textContent = '⏸ Stop';
+    pipeTimer = setInterval(() => {
+      idx = (idx + 1) % pipeline.length;
+      pipeSelected = pipeline[idx].id;
+      renderPipeline();
+    }, 1100);
+  });
+  renderPipeline();
+
+  /* ================================================================
+     Compile demo
+     ================================================================ */
+  const compileData = {
+    b2: { label: 'B=2, T=512', eager: 138.92, wrong: 140.16, right: 26.33, toks: 38.9,
+          note: 'm5 baseline compiled forward_train: 5.3× over eager' },
+    b8: { label: 'B=8, T=512', eager: 181.83, wrong: 181.83, right: 75.67, toks: 54.1,
+          note: '2.4× over eager · 48.5 TFLOPS, matching m0 transformer' }
+  };
+  function setCompile(work) {
+    const d = compileData[work];
+    const max = Math.max(d.eager, d.wrong, d.right);
+    $('#compileWrongBar').style.width = (d.wrong / max * 100) + '%';
+    $('#compileRightBar').style.width = (d.right / max * 100) + '%';
+    $('#compileWrongVal').textContent = d.wrong.toFixed(2) + ' ms';
+    $('#compileRightVal').textContent = d.right.toFixed(2) + ' ms';
+    $('#compileSpeedup').textContent = (d.eager / d.right).toFixed(1) + '×';
+    $('#compileToks').textContent = d.toks.toFixed(1) + 'k';
+    $('#compileResult').textContent = 'compiled opt: 59.8k (B8/T512)';
+    $('#compileSpeedNote').textContent = d.note;
+    $('#compileNote').textContent = d.label;
+    $$('[data-compile-work]').forEach(b => b.classList.toggle('active', b.dataset.compileWork === work));
+  }
+  $$('[data-compile-work]').forEach(b => b.addEventListener('click', () => setCompile(b.dataset.compileWork)));
+  setCompile('b2');
+
+  /* ================================================================
+     Duplicate read demo
+     ================================================================ */
+  $('#dedupBtn').addEventListener('click', () => {
+    const demo = $('#readDemo');
+    const deduped = demo.classList.toggle('deduped');
+    $('#readLane2').classList.toggle('removed', deduped);
+    $('#dedupBtn').textContent = deduped ? 'Restore duplicate read' : 'Remove duplicate read';
+  });
+
+  /* ================================================================
+     Scan demo
+     ================================================================ */
+  let scanTimer = null;
+  function renderScan() {
+    const S = parseInt($('#scanS').value, 10);
+    $('#scanSOut').textContent = S;
+    $('#scanStatus').textContent = 'T = ' + (S * 256) + ' · S = ' + S + ' chunks · C = 256';
+    const baseTrack = $('#scanBaseTrack');
+    const optTrack = $('#scanOptTrack');
+    baseTrack.innerHTML = '';
+    optTrack.innerHTML = '';
+    for (let i = 0; i < S; i++) {
+      const b = document.createElement('div');
+      b.className = 'chunk-box';
+      b.dataset.i = i;
+      b.innerHTML = 'chunk ' + i + '<br><span style="font-family:ui-monospace,monospace">scan(h)</span>';
+      baseTrack.appendChild(b);
+      const seg = document.createElement('div');
+      seg.className = 'seg';
+      seg.dataset.i = i;
+      optTrack.appendChild(seg);
+    }
+    $('#scanBaseCaption').textContent = S + ' separate scan launches per layer + Hillis–Steele backward';
+    $('#scanOptCaption').textContent = '1 global scan per layer · Triton forward + reverse-suffix backward';
+    $$('.chunk-box, .scan-global .seg').forEach(el => el.classList.remove('active', 'done'));
+  }
+  function stopScan() {
+    if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
+    $('#scanPlayBtn').textContent = '▶ Animate scan';
+  }
+  $('#scanS').addEventListener('input', () => { stopScan(); renderScan(); });
+  $('#scanPlayBtn').addEventListener('click', () => {
+    if (scanTimer) { stopScan(); return; }
+    renderScan();
+    const S = parseInt($('#scanS').value, 10);
+    let i = 0;
+    $('#scanPlayBtn').textContent = '⏸ Stop';
+    scanTimer = setInterval(() => {
+      const baseBoxes = $$('#scanBaseTrack .chunk-box');
+      const optSegs = $$('#scanOptTrack .seg');
+      baseBoxes.forEach((b, j) => b.classList.toggle('active', j === i));
+      optSegs.forEach((s, j) => {
+        s.classList.toggle('active', j === i);
+        s.classList.toggle('done', j < i);
+      });
+      i++;
+      if (i >= S) {
+        setTimeout(() => {
+          if (!scanTimer) return;
+          $$('#scanBaseTrack .chunk-box').forEach(b => b.classList.remove('active'));
+          $$('#scanOptTrack .seg').forEach(s => { s.classList.remove('active'); s.classList.add('done'); });
+        }, 250);
+        i = 0;
+      }
+    }, 420);
+  });
+  renderScan();
+
+  /* ================================================================
+     GEMM fusion demo
+     ================================================================ */
+  function setGemm(packed) {
+    $('#gemmSeparate').classList.toggle('hidden', packed);
+    $('#gemmPacked').classList.toggle('hidden', !packed);
+    $('#gemmSeparateBtn').classList.toggle('active', !packed);
+    $('#gemmPackedBtn').classList.toggle('active', packed);
+    $('#gemmCount').textContent = packed ? '2 GEMMs / layer' : '8 GEMMs / layer';
+  }
+  $('#gemmSeparateBtn').addEventListener('click', () => setGemm(false));
+  $('#gemmPackedBtn').addEventListener('click', () => setGemm(true));
+
+  /* ================================================================
+     Coactivation gate demo
+     ================================================================ */
+  const coactPt = [0.82, 0.61, 0.44, 0.73, 0.55, 0.29, 0.67, 0.38, 0.91, 0.48, 0.59, 0.33, 0.77, 0.41, 0.64, 0.24];
+  const coactPm = [0.71, 0.35, 0.66, 0.52, 0.82, 0.61, 0.28, 0.47, 0.75, 0.69, 0.31, 0.58, 0.45, 0.79, 0.39, 0.56];
+  let coactPts = coactPt.slice();
+  let coactPms = coactPm.slice();
+  function renderCoact() {
+    const surp = parseFloat($('#coactSurp').value);
+    const tau = parseFloat($('#coactTau').value);
+    const gain = 1 - surp;
+    $('#coactSurpOut').textContent = surp.toFixed(2);
+    $('#coactTauOut').textContent = tau.toFixed(2);
+    const grid = $('#coactGrid');
+    grid.innerHTML = '';
+    let tokActive = 0, memActive = 0, both = 0, sumGate = 0;
+    for (let i = 0; i < 16; i++) {
+      const pt = coactPts[i], pm = coactPms[i];
+      const mt = pt > tau, mm = pm > tau;
+      if (mt) tokActive++;
+      if (mm) memActive++;
+      if (mt && mm) both++;
+      const gate = (mt ? 1 : 0) + (mm ? gain : 0);
+      sumGate += gate;
+      const cls = mt && mm ? 'both' : mt ? 'tok' : mm ? 'mem' : 'none';
+      const div = document.createElement('div');
+      div.className = 'cblock ' + cls;
+      div.title = 'P_tok=' + pt.toFixed(2) + ' P_mem=' + pm.toFixed(2) + ' → multiplier=' + gate.toFixed(2);
+      div.innerHTML =
+        '<div class="cb-top"><span>b' + String(i).padStart(2, '0') + '</span><span>×' + gate.toFixed(2) + '</span></div>' +
+        '<div class="mini-track"><div class="mini-fill tok" style="width:' + (pt * 100) + '%"></div></div>' +
+        '<div class="mini-track"><div class="mini-fill mem" style="width:' + (pm * 100) + '%"></div></div>' +
+        '<div class="mini-track"><div class="mini-fill gate" style="width:' + Math.min(100, gate * 100) + '%"></div></div>' +
+        '<div class="cb-val">' + (mt ? 'm_tok=1' : 'm_tok=0') + ' · ' + (mm ? 'm_mem=1' : 'm_mem=0') + '</div>';
+      grid.appendChild(div);
+    }
+    $('#coactSummary').innerHTML =
+      '<b>' + tokActive + '</b>/16 token blocks active · <b>' + memActive + '</b>/16 memory blocks active · ' +
+      '<b>' + both + '</b> co-active · average gate multiplier <b>' + (sumGate / 16).toFixed(2) + '</b> · gain = ' +
+      gain.toFixed(2);
+  }
+  $('#coactSurp').addEventListener('input', renderCoact);
+  $('#coactTau').addEventListener('input', renderCoact);
+  $('#coactRegenBtn').addEventListener('click', () => {
+    coactPts = coactPts.map(() => Math.round((Math.random() * 0.9 + 0.05) * 100) / 100);
+    coactPms = coactPms.map(() => Math.round((Math.random() * 0.9 + 0.05) * 100) / 100);
+    renderCoact();
+  });
+  renderCoact();
+
+  /* ================================================================
+     Memory write demo
+     ================================================================ */
+  const writeSurprise = [0.08, 0.22, 0.91, 0.15, 0.34, 0.76, 0.42, 0.12, 0.65, 0.05, 0.28, 0.81];
+  let slotAges = [3, 0, 7, 1, 5, 2, 6, 4];
+  let slotLabels = ['', '', '', '', '', '', '', ''];
+  let slotWritten = [false, false, false, false, false, false, false, false];
+  function writeSelection() {
+    const thr = parseFloat($('#writeThresh').value);
+    const k = parseInt($('#writeK').value, 10);
+    const ranked = writeSurprise.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v);
+    const topIdx = new Set(ranked.slice(0, k).map(x => x.i));
+    const selected = ranked.slice(0, k).filter(x => x.v > thr).map(x => x.i);
+    return { thr, k, topIdx, selected };
+  }
+  function renderWrite() {
+    const { thr, k, topIdx, selected } = writeSelection();
+    const selSet = new Set(selected);
+    $('#writeThreshOut').textContent = thr.toFixed(2);
+    $('#writeKOut').textContent = k;
+    $('#writeKept').textContent = selected.length + ' kept';
+    const cont = $('#writeTokens');
+    cont.innerHTML = '';
+    writeSurprise.forEach((v, i) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'tok-wrap';
+      const bar = document.createElement('div');
+      bar.className = 'tok-bar' + (selSet.has(i) ? ' sel' : (topIdx.has(i) ? ' cand' : ''));
+      bar.style.height = Math.max(5, v * 88) + 'px';
+      bar.title = 'token ' + i + ' surprise=' + v.toFixed(2);
+      const idx = document.createElement('div');
+      idx.className = 'tok-idx';
+      idx.textContent = String(i);
+      wrap.appendChild(bar); wrap.appendChild(idx);
+      cont.appendChild(wrap);
+    });
+    const kept = selected.length;
+    const rankedAges = slotAges.map((a, i) => ({ a, i })).sort((x, y) => y.a - x.a);
+    const oldest = new Set(rankedAges.slice(0, kept).map(x => x.i));
+    const sg = $('#writeSlots');
+    sg.innerHTML = '';
+    slotAges.forEach((a, i) => {
+      const d = document.createElement('div');
+      d.className = 'slot' + (slotWritten[i] ? ' written' : (oldest.has(i) && kept > 0 ? ' oldest' : ''));
+      d.innerHTML = '<div class="sname">slot ' + i + '</div><div class="sage">' + a + '</div>' +
+        '<div class="slabel">' + (slotWritten[i] ? 'new token' : (oldest.has(i) && kept > 0 ? 'evict target' : 'age')) + '</div>';
+      sg.appendChild(d);
+    });
+    $('#writeStatus').textContent = kept === 0
+      ? 'No candidate passes threshold — nothing is written this chunk.'
+      : kept + ' token(s) selected (top-' + k + ' above ' + thr.toFixed(2) + ') → overwrite ' + kept + ' oldest slot(s).';
+  }
+  $('#writeThresh').addEventListener('input', renderWrite);
+  $('#writeK').addEventListener('input', renderWrite);
+  $('#writeApplyBtn').addEventListener('click', () => {
+    const { selected } = writeSelection();
+    const kept = selected.length;
+    if (kept === 0) { renderWrite(); return; }
+    const rankedAges = slotAges.map((a, i) => ({ a, i })).sort((x, y) => y.a - x.a);
+    const evict = rankedAges.slice(0, kept).map(x => x.i);
+    slotAges = slotAges.map(a => a + 1);
+    slotWritten = slotWritten.map(() => false);
+    evict.forEach((si, j) => {
+      slotAges[si] = 0;
+      slotLabels[si] = 'tok ' + selected[j];
+      slotWritten[si] = true;
+    });
+    renderWrite();
+    $('#writeStatus').textContent = 'Wrote ' + kept + ' token(s): ' + selected.map(x => 'tok ' + x).join(', ') +
+      '. Ages advanced, written slots reset to 0, timestamps stamped.';
+  });
+  $('#writeResetBtn').addEventListener('click', () => {
+    slotAges = [3, 0, 7, 1, 5, 2, 6, 4];
+    slotLabels = ['', '', '', '', '', '', '', ''];
+    slotWritten = [false, false, false, false, false, false, false, false];
+    renderWrite();
+  });
+  renderWrite();
+
+  /* ================================================================
+     Temporal LUT demo
+     ================================================================ */
+  function renderLut() {
+    const S = parseInt($('#lutS').value, 10);
+    const base = S * 128;
+    const opt = S + 1;
+    const max = Math.max(base, 16);
+    $('#lutSOut').textContent = S;
+    $('#lutBaseVal').textContent = base;
+    $('#lutOptVal').textContent = opt;
+    $('#lutBaseBar').style.width = (base / max * 100) + '%';
+    $('#lutOptBar').style.width = (opt / max * 100) + '%';
+    $('#lutRatio').textContent = 'Ratio: ' + (base / opt).toFixed(1) + '× fewer φ MLP evaluations per batch (N=128 slots).';
+  }
+  $('#lutS').addEventListener('input', renderLut);
+  renderLut();
+
+  /* ================================================================
+     Equivalence explorer
+     ================================================================ */
+  const eqData = {
+    cpu: {
+      logits: '1.4e-6 – 2.1e-6', loss: '0', grad: '1.2e-8 – 5e-8', sparsity: 'equal',
+      note: 'CPU fp32, single- and multi-chunk up to T=1024: algebraically exact, only floating-point order differs.'
+    },
+    gpufp32: {
+      logits: '1.55e-6', loss: '4.8e-7', grad: '4.5e-8', sparsity: 'equal · aux ≈2e-7',
+      note: 'GPU fp32 small config: all metrics pass; Triton kernels match reference to fp32 rounding.'
+    },
+    gpubf16: {
+      logits: 'max 0.039 · mean 0.0051', loss: '4.9e-4', grad: '—', sparsity: '0.2881 → 0.2891',
+      note: 'bf16 autocast: tiny rounding differences only; kernels emulate autocast rounding to stay close to the reference.'
+    },
+    compiled: {
+      logits: 'max 0.035', loss: '2.4e-4', grad: '—', sparsity: 'matches reference',
+      note: 'Compiled bf16 autocast (fullgraph=True): still equivalent within bf16 rounding; Inductor changes reduction order.'
+    },
+    step: {
+      logits: '1.2e-6', loss: '—', grad: '—', sparsity: '—',
+      note: 'Stateful sanity: prefill(chunk_size=1) vs 8× step() on CPU — carried h and memory states stay consistent.'
+    }
+  };
+  function renderEq(key) {
+    const d = eqData[key];
+    $('#eqGrid').innerHTML =
+      '<div class="eq-metric"><div class="lab">Logits max |Δ|</div><div class="val">' + d.logits + '</div></div>' +
+      '<div class="eq-metric"><div class="lab">CE loss diff</div><div class="val">' + d.loss + '</div></div>' +
+      '<div class="eq-metric"><div class="lab">Grad max |Δ|</div><div class="val">' + d.grad + '</div></div>' +
+      '<div class="eq-metric"><div class="lab">Sparsity / aux</div><div class="val" style="font-size:.95rem">' + d.sparsity + '</div></div>';
+    $('#eqNote').innerHTML = '<b>' + key.toUpperCase() + ':</b> ' + d.note;
+    $$('#eqTabs .btn').forEach(b => b.classList.toggle('active', b.dataset.eq === key));
+  }
+  $$('#eqTabs .btn').forEach(b => b.addEventListener('click', () => renderEq(b.dataset.eq)));
+  renderEq('cpu');
+
+  /* ================================================================
+     Scatter plot: throughput vs VRAM
+     ================================================================ */
+  const pts = [
+    { id: 'b2', label: 'Baseline eager · B=2 T=1024', impl: 'baseline', compiled: false, B: 2, T: 1024, ms: 273.35, tok: 7492, vram: 4.12, note: 'Eager m5 baseline at B=2/T=1024: 273 ms/step.' },
+    { id: 'o2', label: 'Optimized eager · B=2 T=1024', impl: 'opt', compiled: false, B: 2, T: 1024, ms: 75.30, tok: 27196, vram: 4.06, note: '3.63× faster than eager baseline at the same shape.' },
+    { id: 'b4', label: 'Baseline eager · B=4 T=1024', impl: 'baseline', compiled: false, B: 4, T: 1024, ms: 284.68, tok: 14388, vram: 6.76, note: 'Eager baseline barely scales from B=2→B=4 because it is launch-bound.' },
+    { id: 'o4', label: 'Optimized eager · B=4 T=1024', impl: 'opt', compiled: false, B: 4, T: 1024, ms: 101.73, tok: 40264, vram: 6.25, note: '2.80× faster than eager baseline; eager already reaches ~40k tok/s.' },
+    { id: 'b2s', label: 'Baseline eager · B=2 T=512', impl: 'baseline', compiled: false, B: 2, T: 512, ms: 148.78, tok: 6883, vram: 2.79, note: 'Eager baseline at B=2/T=512.' },
+    { id: 'o2s', label: 'Optimized eager · B=2 T=512', impl: 'opt', compiled: false, B: 2, T: 512, ms: 53.58, tok: 19112, vram: 2.96, note: '2.78× faster than eager baseline; compile then adds ~2.2× more.' },
+    { id: 'bc2s', label: 'Baseline compiled · B=2 T=512', impl: 'baseline', compiled: true, B: 2, T: 512, ms: 27.03, tok: 37890, vram: 2.26, note: 'Compiling baseline forward_train unlocks 5.5× over eager.' },
+    { id: 'oc2s', label: 'Optimized compiled · B=2 T=512', impl: 'opt', compiled: true, B: 2, T: 512, ms: 24.19, tok: 42337, vram: 2.36, note: '1.12× vs compiled baseline; 6.15× vs eager baseline at this shape.' },
+    { id: 'bc8s', label: 'Baseline compiled · B=8 T=512', impl: 'baseline', compiled: true, B: 8, T: 512, ms: 75.67, tok: 54100, vram: 4.19, note: '48.5 TFLOPS — essentially transformer-level even before the fused prototype.' },
+    { id: 'oc8s', label: 'Optimized compiled · B=8 T=512', impl: 'opt', compiled: true, B: 8, T: 512, ms: 68.50, tok: 59799, vram: 4.99, note: '59.8k tok/s — above the transformer m0 reference (~52k) at the same token budget.' },
+    { id: 'oc4', label: 'Optimized compiled · B=4 T=1024', impl: 'opt', compiled: true, B: 4, T: 1024, ms: 71.23, tok: 57502, vram: 4.99, note: 'Compiled optimized at B=4/T=1024: 57.5k tok/s in 4.99 GB.' },
+    { id: 'oc8', label: 'Optimized compiled · B=8 T=1024', impl: 'opt', compiled: true, B: 8, T: 1024, ms: 137.20, tok: 59707, vram: 8.51, note: '8.5 GB for 59.7k tok/s; throughput is already plateauing.' },
+    { id: 'oc12', label: 'Optimized compiled · B=12 T=1024', impl: 'opt', compiled: true, B: 12, T: 1024, ms: 203.91, tok: 60263, vram: 12.03, note: '12.03 GB — safely inside the 12–14 GB target; used for the 1k-step training run.' },
+    { id: 'oc14', label: 'Optimized compiled · B=14 T=1024', impl: 'opt', compiled: true, B: 14, T: 1024, ms: 235.68, tok: 60827, vram: 13.78, note: '13.78 GB target reached: +62% VRAM over B=8 buys only +1.9% tok/s — capacity is no longer the bottleneck.' },
+    { id: 'oc1', label: 'Optimized compiled · B=1 T=256', impl: 'opt', compiled: true, B: 1, T: 256, ms: 12.17, tok: 21027, vram: 1.86, note: 'Compile helps most at small batch: 3.37× over eager optimized.' },
+    { id: 'transformer', label: 'Transformer m0 reference · B=8 T=512', impl: 'reference', compiled: true, B: 8, T: 512, ms: 78.0, tok: 52500, vram: 4.32, note: 'm0 transformer reference: ~52.5k tok/s, 48.8 TFLOPS, 4.32 GiB — the target line.' }
+  ];
+  const ptById = Object.fromEntries(pts.map(p => [p.id, p]));
+  let selectedPt = 'oc14';
+
+  const svgNS = 'http://www.w3.org/2000/svg';
+  function svgEl(name, attrs) {
+    const el = document.createElementNS(svgNS, name);
+    for (const k in attrs) el.setAttribute(k, attrs[k]);
+    return el;
+  }
+  function ptColor(p) {
+    if (p.impl === 'baseline') return p.compiled ? '#a78bfa' : '#f87171';
+    if (p.impl === 'opt') return p.compiled ? '#34d399' : '#38bdf8';
+    return '#cbd5e1';
+  }
+  function renderScatter() {
+    const svg = $('#scatter');
+    svg.innerHTML = '';
+    const W = 860, H = 370, L = 62, R = 22, T = 20, B = 48;
+    const plotW = W - L - R, plotH = H - T - B;
+    const xMax = 16, yMax = 66000;
+    const x = v => L + (v / xMax) * plotW;
+    const y = v => T + plotH - (v / yMax) * plotH;
+
+    // target zone 12-14 GB
+    svg.appendChild(svgEl('rect', { x: x(12), y: T, width: x(14) - x(12), height: plotH, fill: 'rgba(251,191,36,.10)', stroke: 'rgba(251,191,36,.35)', 'stroke-dasharray': '5 4' }));
+    const zt = svgEl('text', { x: x(13), y: T + 16, 'text-anchor': 'middle', fill: '#fbbf24', 'font-size': '11', 'font-weight': '700' });
+    zt.textContent = '12–14 GB target';
+    svg.appendChild(zt);
+
+    // grid + axes
+    for (let g = 0; g <= 16; g += 2) {
+      svg.appendChild(svgEl('line', { x1: x(g), y1: T, x2: x(g), y2: T + plotH, stroke: 'rgba(148,163,184,.12)', 'stroke-width': 1 }));
+      const tx = svgEl('text', { x: x(g), y: T + plotH + 18, 'text-anchor': 'middle', fill: '#93a4bd', 'font-size': '11' });
+      tx.textContent = g + ' GB';
+      svg.appendChild(tx);
+    }
+    for (let g = 0; g <= 60000; g += 15000) {
+      svg.appendChild(svgEl('line', { x1: L, y1: y(g), x2: L + plotW, y2: y(g), stroke: 'rgba(148,163,184,.12)', 'stroke-width': 1 }));
+      const ty = svgEl('text', { x: L - 8, y: y(g) + 4, 'text-anchor': 'end', fill: '#93a4bd', 'font-size': '11' });
+      ty.textContent = (g / 1000) + 'k';
+      svg.appendChild(ty);
+    }
+    const xl = svgEl('text', { x: L + plotW / 2, y: H - 8, 'text-anchor': 'middle', fill: '#93a4bd', 'font-size': '12' });
+    xl.textContent = 'Peak VRAM (GB)';
+    svg.appendChild(xl);
+    const yl = svgEl('text', { x: 16, y: T + plotH / 2, transform: 'rotate(-90 16 ' + (T + plotH / 2) + ')', 'text-anchor': 'middle', fill: '#93a4bd', 'font-size': '12' });
+    yl.textContent = 'Throughput (tokens / second)';
+    svg.appendChild(yl);
+
+    // transformer line
+    svg.appendChild(svgEl('line', { x1: L, y1: y(52500), x2: L + plotW, y2: y(52500), stroke: '#cbd5e1', 'stroke-width': 1.3, 'stroke-dasharray': '6 5', opacity: .65 }));
+    const tl = svgEl('text', { x: L + 8, y: y(52500) - 6, fill: '#cbd5e1', 'font-size': '10.5', opacity: .85 });
+    tl.textContent = 'transformer m0 ≈ 52k tok/s';
+    svg.appendChild(tl);
+
+    // points
+    pts.forEach(p => {
+      const g = svgEl('g', {});
+      const isSel = p.id === selectedPt;
+      const c = svgEl('circle', {
+        cx: x(p.vram), cy: y(p.tok), r: isSel ? 8 : (p.impl === 'reference' ? 5 : 6),
+        fill: ptColor(p), stroke: isSel ? '#fff' : 'rgba(11,18,32,.9)',
+        'stroke-width': isSel ? 2.5 : 1.5, class: 'pt', opacity: p.impl === 'reference' ? 0.8 : 1
+      });
+      c.addEventListener('click', () => selectPoint(p.id));
+      c.addEventListener('mouseenter', () => { $('#ptNote').textContent = p.label + ' — ' + p.ms.toFixed(2) + ' ms/step · ' + p.tok.toLocaleString() + ' tok/s · ' + p.vram.toFixed(2) + ' GB. ' + p.note; });
+      const t = svgEl('title', {});
+      t.textContent = p.label + ': ' + p.ms.toFixed(2) + ' ms, ' + p.tok.toLocaleString() + ' tok/s, ' + p.vram.toFixed(2) + ' GB';
+      g.appendChild(c); g.appendChild(t);
+      if (isSel || p.id === 'oc8s' || p.id === 'oc14' || p.id === 'transformer' || p.id === 'oc2s') {
+        const lb = svgEl('text', { x: x(p.vram) + (p.vram > 12 ? -10 : 9), y: y(p.tok) - 9, fill: '#e2e8f0', 'font-size': '10', 'text-anchor': p.vram > 12 ? 'end' : 'start', opacity: .9 });
+        lb.textContent = p.id === 'transformer' ? 'm0' : p.label.replace('Optimized compiled · ', 'opt·').replace('Baseline compiled · ', 'base·').replace(' T=', '/');
+        g.appendChild(lb);
+      }
+      svg.appendChild(g);
+    });
+  }
+  function selectPoint(id) {
+    selectedPt = id;
+    const p = ptById[id];
+    $('#ptDetail').innerHTML =
+      '<div class="dc"><div class="k">Throughput</div><div class="v">' + p.tok.toLocaleString() + ' <span style="font-size:.7rem;font-weight:600;color:var(--muted)">tok/s</span></div></div>' +
+      '<div class="dc"><div class="k">Step time</div><div class="v">' + p.ms.toFixed(2) + ' <span style="font-size:.7rem;font-weight:600;color:var(--muted)">ms</span></div></div>' +
+      '<div class="dc"><div class="k">Peak VRAM</div><div class="v">' + p.vram.toFixed(2) + ' <span style="font-size:.7rem;font-weight:600;color:var(--muted)">GB</span></div></div>' +
+      '<div class="dc"><div class="k">Shape</div><div class="v">B=' + p.B + ' · T=' + p.T + '</div><div class="k" style="margin-top:3px">' + (p.compiled ? 'compiled' : 'eager') + ' · ' + p.impl + '</div></div>';
+    $('#ptNote').textContent = p.label + ' — ' + p.note;
+    $$('[data-pt]').forEach(b => b.classList.toggle('active', b.dataset.pt === id));
+    renderScatter();
+  }
+  $$('[data-pt]').forEach(b => b.addEventListener('click', () => selectPoint(b.dataset.pt)));
+  renderScatter();
+  selectPoint('oc14');
+
+  /* ================================================================
+     Loss curve
+     ================================================================ */
+  const lossSteps = [25,50,75,100,125,150,175,200,225,250,275,300,325,350,375,400,425,450,475,500,525,550,575,600,625,650,675,700,725,750,775,800,825,850,875,900,925,950,975,1000];
+  const lossVals = [9.3364,7.8354,7.1858,6.9067,6.7011,6.4835,6.3527,6.2662,6.1522,6.0932,6.0233,5.9575,5.9431,5.8785,5.7917,5.7361,5.6908,5.6269,5.5710,5.5408,5.4899,5.4714,5.4175,5.3996,5.3989,5.3236,5.3259,5.2681,5.2632,5.2238,5.2421,5.2194,5.1819,5.1913,5.1463,5.1519,5.1397,5.1543,5.1547,5.1131];
+  const bpbVals = [3.1468,2.6204,2.4085,2.2793,2.2559,2.1706,2.1274,2.0965,2.0728,2.0548,2.0211,1.9903,1.9904,2.0046,1.9299,1.9046,1.9193,1.8736,1.8870,1.8654,1.8298,1.8526,1.8314,1.8053,1.7960,1.7844,1.7887,1.7671,1.7665,1.7537,1.7759,1.7547,1.7322,1.7651,1.7290,1.7154,1.7355,1.7369,1.7282,1.7369];
+  const sparVals = [0.428,0.449,0.454,0.440,0.426,0.414,0.405,0.398,0.392,0.387,0.383,0.379,0.376,0.373,0.370,0.367,0.365,0.362,0.360,0.357,0.355,0.353,0.351,0.350,0.348,0.347,0.345,0.344,0.343,0.342,0.341,0.340,0.339,0.339,0.338,0.337,0.337,0.336,0.336,0.335];
+  const gnormVals = [1.11,0.90,0.89,0.77,0.83,0.69,0.70,0.77,0.80,0.67,0.77,0.70,0.65,0.70,0.79,0.63,0.92,0.70,0.73,0.72,0.68,0.77,0.76,0.80,0.68,0.73,0.71,0.74,0.71,0.86,0.80,0.70,0.78,0.84,0.73,0.74,0.90,0.70,0.76,0.73];
+  const lossEls = [];
+  function buildLossChart() {
+    const svg = $('#lossChart');
+    svg.innerHTML = '';
+    const W = 820, H = 280, L = 56, R = 22, T = 18, B = 42;
+    const pw = W - L - R, ph = H - T - B;
+    const maxStep = 1000, minL = 4.8, maxL = 9.7;
+    const x = s => L + (s / maxStep) * pw;
+    const y = l => T + ph - ((l - minL) / (maxL - minL)) * ph;
+    for (let g = 5; g <= 9.5; g += 1) {
+      svg.appendChild(svgEl('line', { x1: L, y1: y(g), x2: L + pw, y2: y(g), stroke: 'rgba(148,163,184,.12)' }));
+      const tx = svgEl('text', { x: L - 8, y: y(g) + 4, 'text-anchor': 'end', fill: '#93a4bd', 'font-size': '11' });
+      tx.textContent = g.toFixed(1); svg.appendChild(tx);
+    }
+    for (let s = 0; s <= 1000; s += 250) {
+      const tx = svgEl('text', { x: x(s), y: T + ph + 19, 'text-anchor': 'middle', fill: '#93a4bd', 'font-size': '11' });
+      tx.textContent = s; svg.appendChild(tx);
+    }
+    const yl = svgEl('text', { x: 15, y: T + ph / 2, transform: 'rotate(-90 15 ' + (T + ph / 2) + ')', 'text-anchor': 'middle', fill: '#93a4bd', 'font-size': '11' });
+    yl.textContent = 'CE loss'; svg.appendChild(yl);
+    const pathD = lossSteps.map((s, i) => (i === 0 ? 'M' : 'L') + x(s).toFixed(1) + ' ' + y(lossVals[i]).toFixed(1)).join(' ');
+    svg.appendChild(svgEl('path', { d: pathD, fill: 'none', stroke: '#38bdf8', 'stroke-width': 2.4 }));
+    lossSteps.forEach((s, i) => {
+      svg.appendChild(svgEl('circle', { cx: x(s), cy: y(lossVals[i]), r: 2.2, fill: '#38bdf8', opacity: .6 }));
+    });
+    const marker = svgEl('circle', { cx: x(lossSteps[39]), cy: y(lossVals[39]), r: 6, class: 'loss-marker' });
+    svg.appendChild(marker);
+    lossEls.marker = marker; lossEls.x = x; lossEls.y = y;
+  }
+  function updateLossPoint(idx) {
+    idx = Math.max(0, Math.min(lossSteps.length - 1, parseInt(idx, 10)));
+    const s = lossSteps[idx], l = lossVals[idx];
+    $('#lossStepOut').textContent = s;
+    $('#lossVal').textContent = l.toFixed(4);
+    $('#bpbVal').textContent = bpbVals[idx].toFixed(4);
+    $('#sparVal').textContent = sparVals[idx].toFixed(3);
+    $('#gnormVal').textContent = gnormVals[idx].toFixed(2);
+    if (lossEls.marker) {
+      lossEls.marker.setAttribute('cx', lossEls.x(s));
+      lossEls.marker.setAttribute('cy', lossEls.y(l));
+    }
+  }
+  buildLossChart();
+  $('#lossStep').addEventListener('input', e => updateLossPoint(e.target.value));
+  updateLossPoint(39);
+})();
+</script>
+</body>
+</html>

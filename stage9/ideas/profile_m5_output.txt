@@ -1,0 +1,157 @@
+[gpu-lock] acquired (pid 1219441); running: env PYTHONPATH=stage9/src eigrn/.venv/bin/python stage9/ideas/profile_m5.py
+/home/shahab/Projects/gptshin/eigrn/.venv/lib64/python3.14/site-packages/triton/knobs.py:504: UserWarning: TRITON_DEFAULT_FP_FUSION is unset: defaulting to FP fusion ENABLED for backward compatibility in Triton 3.9. The default will change to DISABLED in Triton 3.10; set TRITON_DEFAULT_FP_FUSION=1 to keep fusion enabled or =0 to adopt the new default early and silence this warning.
+  warn_once(FP_FUSION_DEFAULT_WARNING)
+USDT:2026-12-18 02:49:12 1219468:1219468 SyncActivityProfilerHandler.cpp:39] profiler_start
+USDT:2026-12-18 02:49:12 1219468:1219468 SyncActivityProfilerHandler.cpp:46] profiler_stop
+
+=== 1. Gradient reachability (tiny CPU model, m5 flags) ===
+  aux_weight=0 harness-style loss; grad norms / present:
+    L0 W_q    grad=1.611e-02
+    L0 W_k    grad=None
+    L0 W_c    grad=3.834e-01
+    L0 W_beta grad=0.000e+00
+    L0 W_u    grad=2.094e+00
+    L0 W_a    grad=5.812e-01
+    L0 mem.phi.0.weight grad=7.074e-02
+    L0 mem.phi.0.bias   grad=4.839e-03
+    L0 mem.phi.2.weight grad=3.338e-01
+    L0 mem.phi.2.bias   grad=7.813e-05
+    L1 W_q    grad=2.374e-02
+    L1 W_k    grad=None
+    L1 W_c    grad=3.464e-01
+    L1 W_beta grad=0.000e+00
+    L1 W_u    grad=1.375e+00
+    L1 W_a    grad=3.370e-01
+    L1 mem.phi.0.weight grad=1.445e-01
+    L1 mem.phi.0.bias   grad=6.319e-03
+    L1 mem.phi.2.weight grad=7.490e-01
+    L1 mem.phi.2.bias   grad=2.330e-03
+  aux_weight=0.01; selected grad norms:
+    L0 W_k    grad=None
+    L0 W_beta grad=5.618e-06
+
+=== 2. Real m5 checkpoint: parameter statistics ===
+  L0 W_q    ckpt_std=0.02235 meanabs=0.01888
+  L0 W_k    ckpt_std=0.02076 meanabs=0.01796
+  L0 W_c    ckpt_std=0.02466 meanabs=0.01965 bias_mean=0.0809 bias_std=0.01055
+  L0 W_beta ckpt_std=0.01989 meanabs=0.01588 bias_mean=3.0000 bias_std=0.00000
+  L0 phi.0.weight       std=0.6559 meanabs=0.5973
+  L0 phi.2.weight       std=0.1446 meanabs=0.1222
+  L7 W_q    ckpt_std=0.02219 meanabs=0.01870
+  L7 W_k    ckpt_std=0.02086 meanabs=0.01806
+  L7 W_c    ckpt_std=0.02164 meanabs=0.01716 bias_mean=0.0053 bias_std=0.00878
+  L7 W_beta ckpt_std=0.01998 meanabs=0.01594 bias_mean=3.0000 bias_std=0.00000
+  L7 phi.0.weight       std=0.4853 meanabs=0.4172
+  L7 phi.2.weight       std=0.1767 meanabs=0.1551
+  L15 W_q    ckpt_std=0.02201 meanabs=0.01869
+  L15 W_k    ckpt_std=0.02088 meanabs=0.01809
+  L15 W_c    ckpt_std=0.01998 meanabs=0.01594 bias_mean=-0.0041 bias_std=0.00278
+  L15 W_beta ckpt_std=0.01991 meanabs=0.01588 bias_mean=3.0000 bias_std=0.00000
+  L15 phi.0.weight       std=0.4734 meanabs=0.3914
+  L15 phi.2.weight       std=0.1259 meanabs=0.0963
+
+=== 3. GPU micro-step timing (B=2, T=1024, bf16 autocast) ===
+  m5_c256(baseline)    fwd_ng= 137.7ms fwd+loss= 168.0ms bwd~= 112.7ms fwd+bwd= 280.8ms (  7294 tok/s) full+opt= 295.4ms peak=7808MB
+  m5_c64               fwd_ng= 510.4ms fwd+loss= 598.4ms bwd~= 411.4ms fwd+bwd=1009.9ms (  2028 tok/s) full+opt=1013.6ms peak=7864MB
+  m5_c512              fwd_ng=  75.7ms fwd+loss=  89.4ms bwd~=  67.3ms fwd+bwd= 156.7ms ( 13067 tok/s) full+opt= 171.2ms peak=7810MB
+  m5_c1024             fwd_ng=  44.3ms fwd+loss=  55.3ms bwd~=  40.0ms fwd+bwd=  95.4ms ( 21471 tok/s) full+opt= 111.2ms peak=7729MB
+  m5_no_coactivate     fwd_ng= 132.9ms fwd+loss= 159.7ms bwd~= 104.9ms fwd+bwd= 264.6ms (  7740 tok/s) full+opt= 275.4ms peak=7439MB
+  m5_no_temporal       fwd_ng= 116.1ms fwd+loss= 138.2ms bwd~=  99.0ms fwd+bwd= 237.3ms (  8632 tok/s) full+opt= 250.8ms peak=7803MB
+  m2_like_fused        fwd_ng=  86.3ms fwd+loss= 106.0ms bwd~=  92.8ms fwd+bwd= 198.8ms ( 10303 tok/s) full+opt= 208.9ms peak=7437MB
+  m2_like_fused_c64    fwd_ng= 301.0ms fwd+loss= 350.5ms bwd~= 298.4ms fwd+bwd= 648.8ms (  3156 tok/s) full+opt= 663.9ms peak=7482MB
+  m5_no_memory         fwd_ng=  25.9ms fwd+loss=  34.8ms bwd~=  53.0ms fwd+bwd=  87.8ms ( 23337 tok/s) full+opt= 104.7ms peak=7187MB
+
+=== 4. Runtime memory/gate statistics on real m5 checkpoint (B=1,T=1024) ===
+  forward done; real sparsity buffer active_frac=0.4296
+  A_mean                     mean=0.64160  min=0.46034 max=0.77039 n=16
+  A_q10                      mean=0.36285  min=0.23392 max=0.48066 n=16
+  A_q90                      mean=0.87832  min=0.66749 max=0.98574 n=16
+  A_std                      mean=0.19496  min=0.15141 max=0.22122 n=16
+  P_mem_max                  mean=0.25002  min=0.00000 max=0.83296 n=64
+  P_mem_mean                 mean=0.07208  min=0.00000 max=0.20939 n=64
+  P_mem_nonzero_frac         mean=0.48937  min=0.00000 max=0.99945 n=64
+  W_entropy                  mean=3.16929  min=1.11891 max=4.46114 n=64
+  W_max                      mean=0.15206  min=0.05355 max=0.49078 n=64
+  ages_mean                  mean=31.83569  min=0.00000 max=162.14062 n=64
+  any_above_threshold_frac   mean=0.99634  min=0.89453 max=1.00000 n=64
+  ctrl_Pmem_active           mean=0.00073  min=0.00000 max=0.01276 n=64
+  ctrl_Pmem_mean             mean=0.07208  min=0.00000 max=0.20939 n=64
+  ctrl_Pmem_std              mean=0.03099  min=0.00000 max=0.11898 n=64
+  ctrl_Ps_active             mean=0.42963  min=0.24219 max=0.61554 n=64
+  ctrl_Ps_mean               mean=0.47784  min=0.40539 max=0.57081 n=64
+  ctrl_Ps_std                mean=0.15920  min=0.13304 max=0.20421 n=64
+  ctrl_Ptok_active           mean=0.48824  min=0.30444 max=0.65784 n=64
+  ctrl_Ptok_mean             mean=0.50082  min=0.42756 max=0.59913 n=64
+  ctrl_Ptok_std              mean=0.16734  min=0.13970 max=0.21455 n=64
+  logit_max                  mean=4.57715  min=2.18322 max=8.74133 n=64
+  logit_std                  mean=1.05260  min=0.90529 max=1.26341 n=64
+  maxprob_conf               mean=0.06965  min=0.05349 max=0.12081 n=64
+  post_masks_active_slots    mean=19.79688  min=3.00000 max=37.00000 n=64
+  post_masks_mean            mean=0.03241  min=0.02419 max=0.05412 n=64
+  post_masks_sum             mean=265.46473  min=198.15781 max=443.32581 n=64
+  read_kept_all_slots        mean=54.95538  min=2.50391 max=128.00000 n=64
+  read_kept_frac             mean=0.42934  min=0.01956 max=1.00000 n=64
+  slot_masks_active_slots    mean=14.56250  min=0.00000 max=36.00000 n=64
+  slot_masks_mean            mean=0.02410  min=0.00000 max=0.04662 n=64
+  surprise                   mean=0.93035  min=0.87919 max=0.94651 n=64
+  ts_written_slots           mean=3.29688  min=0.00000 max=9.00000 n=64
+  write_surprise_mean        mean=0.93035  min=0.87919 max=0.94651 n=64
+  written_frac               mean=1.00000  min=1.00000 max=1.00000 n=64
+  gamma=0.95 chunk_size=256 -> gamma**C = 1.983e-06 per chunk
+  effective decay half-life (tokens) = 13.51
+  final L0: masks mean=0.0314 max=0.9222 active_slots=6.0/128 ages[min,mean,max]=0,0,0
+  final L7: masks mean=0.0386 max=0.9924 active_slots=35.0/128 ages[min,mean,max]=0,0,0
+  final L15: masks mean=0.0255 max=0.8320 active_slots=7.0/128 ages[min,mean,max]=0,0,0
+
+=== 5. torch.profiler top ops (m5 baseline B=2,T=1024, fwd+bwd) ===
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+                                                   Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+                                       cudaLaunchKernel        19.13%      83.432ms        19.13%      83.432ms       2.593us       0.000us         0.00%       0.000us       0.000us         32176  
+                             _FusedScanFunctionBackward         5.46%      23.792ms        16.37%      71.372ms       1.115ms       0.000us         0.00%      17.853ms     278.951us            64  
+                                              aten::mul         5.10%      22.244ms         8.10%      35.340ms       6.677us      14.209ms        13.28%      14.209ms       2.684us          5293  
+                                              aten::bmm         4.73%      20.611ms         5.52%      24.083ms      37.629us       2.100ms         1.96%       2.100ms       3.281us           640  
+                                            aten::copy_         4.44%      19.343ms        10.44%      45.538ms       5.851us      11.148ms        10.42%      11.148ms       1.432us          7783  
+                                  cudaDeviceSynchronize         3.27%      14.248ms         3.27%      14.248ms       7.124ms       0.000us         0.00%       0.000us       0.000us             2  
+                                    aten::empty_strided         3.06%      13.339ms         3.09%      13.473ms       2.291us       0.000us         0.00%       0.000us       0.000us          5881  
+                                              aten::add         2.36%      10.282ms         3.74%      16.288ms       6.469us       4.697ms         4.39%       4.697ms       1.865us          2518  
+                                               aten::mm         2.27%       9.901ms         3.07%      13.403ms      17.752us      22.049ms        20.61%      22.049ms      29.203us           755  
+                                            aten::index         2.07%       9.029ms         5.88%      25.653ms      19.087us       1.914ms         1.79%       3.132ms       2.330us          1344  
+                                            aten::empty         2.07%       9.011ms         2.10%       9.171ms       1.901us       0.000us         0.00%       0.000us       0.000us          4823  
+                                              aten::cat         1.88%       8.219ms         3.15%      13.719ms       6.259us       9.381ms         8.77%       9.381ms       4.280us          2192  
+                                              aten::div         1.64%       7.169ms         2.54%      11.090ms       7.339us       3.249ms         3.04%       3.249ms       2.150us          1511  
+                                              aten::sum         1.47%       6.415ms         2.22%       9.683ms       9.437us       3.148ms         2.94%       3.148ms       3.068us          1026  
+                                            aten::where         1.43%       6.250ms         3.87%      16.885ms      11.992us       1.335ms         1.25%       1.799ms       1.278us          1408  
+                                         aten::_to_copy         1.33%       5.816ms         8.96%      39.064ms      10.200us       0.000us         0.00%       6.910ms       1.804us          3830  
+                                            aten::slice         1.29%       5.605ms         1.63%       7.122ms       0.968us       0.000us         0.00%       0.000us       0.000us          7360  
+                                        cudaMemcpyAsync         1.14%       4.965ms         1.14%       4.965ms       4.493us       0.000us         0.00%       0.000us       0.000us          1105  
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+Self CPU time total: 436.050ms
+Self CUDA time total: 106.966ms
+
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+                                                   Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+                                               aten::mm         2.27%       9.901ms         3.07%      13.403ms      17.752us      22.049ms        20.61%      22.049ms      29.203us           755  
+                              Optimizer.step#AdamW.step         0.00%       0.000us         0.00%       0.000us       0.000us      15.936ms        14.90%      15.936ms      15.936ms             1  
+                                              aten::mul         5.10%      22.244ms         8.10%      35.340ms       6.677us      14.209ms        13.28%      14.209ms       2.684us          5293  
+                                            aten::copy_         4.44%      19.343ms        10.44%      45.538ms       5.851us      11.148ms        10.42%      11.148ms       1.432us          7783  
+                                              aten::cat         1.88%       8.219ms         3.15%      13.719ms       6.259us       9.381ms         8.77%       9.381ms       4.280us          2192  
+void at::native::(anonymous namespace)::CatArrayBatc...         0.00%       0.000us         0.00%       0.000us       0.000us       9.248ms         8.65%       9.248ms       4.379us          2112  
+void cutlass::Kernel2<cutlass_80_tensorop_bf16_s1681...         0.00%       0.000us         0.00%       0.000us       0.000us       7.268ms         6.79%       7.268ms      56.341us           129  
+void cutlass::Kernel2<cutlass_80_tensorop_bf16_s1681...         0.00%       0.000us         0.00%       0.000us       0.000us       6.755ms         6.32%       6.755ms      83.395us            81  
+void at::native::elementwise_kernel<128, 2, at::nati...         0.00%       0.000us         0.00%       0.000us       0.000us       5.873ms         5.49%       5.873ms       2.183us          2690  
+                                              aten::add         2.36%      10.282ms         3.74%      16.288ms       6.469us       4.697ms         4.39%       4.697ms       1.865us          2518  
+void cutlass::Kernel2<cutlass_80_tensorop_bf16_s1681...         0.00%       0.000us         0.00%       0.000us       0.000us       4.410ms         4.12%       4.410ms      68.901us            64  
+void at::native::vectorized_elementwise_kernel<4, at...         0.00%       0.000us         0.00%       0.000us       0.000us       3.583ms         3.35%       3.583ms       1.747us          2051  
+void at::native::elementwise_kernel<128, 4, at::nati...         0.00%       0.000us         0.00%       0.000us       0.000us       3.446ms         3.22%       3.446ms       4.895us           704  
+                                aten::_foreach_addcdiv_         0.01%      38.820us         0.01%      47.690us      47.690us       3.317ms         3.10%       3.317ms       3.317ms             1  
+void at::native::(anonymous namespace)::multi_tensor...         0.00%       0.000us         0.00%       0.000us       0.000us       3.317ms         3.10%       3.317ms       1.658ms             2  
+                                              aten::div         1.64%       7.169ms         2.54%      11.090ms       7.339us       3.249ms         3.04%       3.249ms       2.150us          1511  
+                                              aten::sum         1.47%       6.415ms         2.22%       9.683ms       9.437us       3.148ms         2.94%       3.148ms       3.068us          1026  
+                                    aten::_foreach_mul_         0.01%      59.079us         0.02%     100.639us      50.319us       3.109ms         2.91%       3.109ms       1.555ms             2  
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+Self CPU time total: 436.050ms
+Self CUDA time total: 106.966ms
+
+[gpu-lock] released
