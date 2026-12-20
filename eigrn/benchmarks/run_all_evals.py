@@ -77,7 +77,13 @@ def build_model(kind: str, vocab_size: int, cfg: dict) -> nn.Module:
                 sys.path.insert(0, p)
         try:
             from opt_m5 import make_optimized_eigrn_human
-            return make_optimized_eigrn_human(vocab_size, **cfg)
+            # optional config overrides from env (JSON dict), e.g.
+            # EIGRN_M5_FLAGS='{"learnable_read_threshold": true, "gain_bias": false}'
+            extra = {}
+            env_flags = os.environ.get("EIGRN_M5_FLAGS")
+            if env_flags:
+                extra = json.loads(env_flags)
+            return make_optimized_eigrn_human(vocab_size, **cfg, **extra)
         except ImportError:
             from eigrn import EIGRN, EIGRNConfig
             c = EIGRNConfig(
