@@ -170,6 +170,10 @@ class EIGRNConfig:
     goal_adapter_init_std: float = 0.0
     goal_scale_init: float = 1.0
     goal_input_mlp: bool = False
+    # goal_adapter_token_dim: >0 -> the adapter also receives a direct linear
+    #   projection of the current main-stream token/chunk activation x, so even
+    #   layer 0's goal bias is token-dynamic (concat [g_out, W_x x] -> adapter).
+    goal_adapter_token_dim: int = 0
     rho_target: float = 0.25
     lambda_sparse: float = 0.1
     lambda_aux: float = 0.05
@@ -309,6 +313,7 @@ class GoalStack(nn.Module):
         adapter_init_std: float = 0.0,
         scale_init: float = 1.0,
         input_mlp: bool = False,
+        token_dim: int = 0,
     ):
         super().__init__()
         self.n_layers = n_layers
@@ -317,6 +322,11 @@ class GoalStack(nn.Module):
         self.goal_dim = goal_dim
         self.goal_mode = goal_mode
         self.max_rate = float(max_rate)
+        self.token_dim = int(token_dim)
+        if self.token_dim > 0:
+            self.token_proj = nn.ModuleList(
+                [nn.Linear(d_model, self.token_dim) for _ in range(n_layers)]
+            )
         if input_mlp:
             self.in_proj = nn.ModuleList(
                 [
@@ -351,7 +361,8 @@ class GoalStack(nn.Module):
         else:
             raise ValueError(f"unknown goal_mode {goal_mode!r}")
         self.adapter = nn.ModuleList(
-            [nn.Linear(goal_dim, d_k + d_model) for _ in range(n_layers)]
+            [nn.Linear(goal_dim + self.token_dim, d_k + d_model)
+             for _ in range(n_layers)]
         )
         for lin in self.adapter:
             if adapter_init_std > 0.0:
@@ -394,7 +405,11 @@ class GoalStack(nn.Module):
             h = cell(xin[:, s] + g_prev[:, s], h)
             outs.append(h)
         g_out = torch.stack(outs, dim=1)  # (B,S,G)
-        a = self.adapter[layer_idx](g_out)  # (B,S,d_k+D)
+        if self.token_dim > 0:
+            t_in = self.token_proj[layer_idx](chunk_pool)
+            a = self.adapter[layer_idx](torch.cat([g_out, t_in], dim=-1))
+        else:
+            a = self.adapter[layer_idx](g_out)  # (B,S,d_k+D)
         aq = a[..., : self.d_k]
         aa = a[..., self.d_k :]
         # RMS-normalise each adapter output (unit RMS) then apply the learnable
@@ -446,7 +461,11 @@ class GoalStack(nn.Module):
         g_out = scan_fn(a, b, g_state)  # (B,T,G)
         h = g_out[:, -1]  # (B,G) carried out
 
-        ad = self.adapter[layer_idx](g_out)  # (B,T,d_k+D)
+        if self.token_dim > 0:
+            t_in = self.token_proj[layer_idx](x_tokens)
+            ad = self.adapter[layer_idx](torch.cat([g_out, t_in], dim=-1))
+        else:
+            ad = self.adapter[layer_idx](g_out)  # (B,T,d_k+D)
         aq = ad[..., : self.d_k]
         aa = ad[..., self.d_k :]
         bq = aq * torch.rsqrt(aq.pow(2).mean(dim=-1, keepdim=True) + _EPS)
@@ -824,6 +843,7 @@ class EIGRN(nn.Module):
                 adapter_init_std=getattr(cfg, "goal_adapter_init_std", 0.0),
                 scale_init=getattr(cfg, "goal_scale_init", 1.0),
                 input_mlp=getattr(cfg, "goal_input_mlp", False),
+                token_dim=getattr(cfg, "goal_adapter_token_dim", 0),
             )
             if getattr(cfg, "goal_stack", False)
             else None

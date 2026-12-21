@@ -147,6 +147,9 @@ def train_model(model, kind, data, val_data, tokenizer, device, args, log_root):
     micro = args.micro_batch
     accum = args.grad_accum  # tokens_per_step = micro*block*accum == 65536
     total_steps = args.steps
+    # Optional separate LR-schedule horizon (probes run short but should use
+    # the same cosine schedule as the full run they are screening for).
+    lr_total_steps = getattr(args, "lr_total_steps", total_steps)
     lr = args.lr
     warmup = args.warmup
 
@@ -171,7 +174,7 @@ def train_model(model, kind, data, val_data, tokenizer, device, args, log_root):
     win_bytes = 0       # decoded bytes
     win_tokens = 0      # target tokens (for a correct mean loss)
     for step in range(start_step, total_steps):
-        lri = lr_for_step(step, lr, warmup, total_steps, args.min_lr_ratio)
+        lri = lr_for_step(step, lr, warmup, lr_total_steps, args.min_lr_ratio)
         for g in optimizer.param_groups:
             g["lr"] = lri
         optimizer.zero_grad(set_to_none=True)

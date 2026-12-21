@@ -29,6 +29,8 @@ def main():
     ap.add_argument("--micro-batch", type=int, default=12)
     ap.add_argument("--block-size", type=int, default=1024)
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--lr-total-steps", type=int, default=5000,
+                    help="cosine schedule horizon (default matches the 5k main runs)")
     ap.add_argument("--log-every", type=int, default=250)
     ap.add_argument("--out", default="results/probes/m7")
     ap.add_argument("--data", default="data/fwe_bpe_train.bin")
@@ -59,6 +61,7 @@ def main():
         argparse.Namespace(
             block_size=args.block_size, micro_batch=args.micro_batch,
             grad_accum=grad_accum, steps=args.steps, lr=args.lr,
+            lr_total_steps=args.lr_total_steps,
             weight_decay=0.01, warmup=warmup, min_lr_ratio=0.1,
             log_every=args.log_every, save_every=10**9,
             aux_weight=args.aux_weight),
