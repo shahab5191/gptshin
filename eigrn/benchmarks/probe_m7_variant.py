@@ -32,6 +32,8 @@ def main():
     ap.add_argument("--lr-total-steps", type=int, default=5000,
                     help="cosine schedule horizon (default matches the 5k main runs)")
     ap.add_argument("--log-every", type=int, default=250)
+    ap.add_argument("--save-model", action="store_true",
+                    help="save final model weights for diagnostics")
     ap.add_argument("--out", default="results/probes/m7")
     ap.add_argument("--data", default="data/fwe_bpe_train.bin")
     ap.add_argument("--val", default="data/fwe_bpe_val.bin")
@@ -72,6 +74,9 @@ def main():
                "nonembed_params": n_tot - n_emb, **m}
     with open(os.path.join(args.out, f"{args.name}_summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
+    if args.save_model:
+        torch.save({"model": model.state_dict()},
+                   os.path.join(args.out, f"{args.name}_model.pt"))
     print("[probe done]", json.dumps(summary), flush=True)
 
 

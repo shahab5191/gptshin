@@ -178,6 +178,13 @@ class EIGRNConfig:
     #   "chunk" pools the walker state over each chunk before the adapter and
     #   injects one bias per chunk (diagnostic for per-token vs per-chunk bias).
     goal_inject: str = "token"
+    # input_projection: prepend a goal-free "layer -1" input projection
+    #   (pre-RMSNorm -> Linear(D, mult*D) -> GELU -> Linear(..., D) + residual)
+    #   before the EIGRN blocks.  The goal stack never biases this layer; the
+    #   first EIGRN block is then effectively the second layer and starts the
+    #   goal-conditioned Q/A bias injection.
+    input_projection: bool = False
+    input_projection_mult: int = 2
     rho_target: float = 0.25
     lambda_sparse: float = 0.1
     lambda_aux: float = 0.05
@@ -243,6 +250,26 @@ def _rms_norm(x: torch.Tensor, eps: float = _EPS) -> torch.Tensor:
     perfect ``q @ K^T / sqrt(d_k)`` match lands at ``sqrt(d_k)`` logits.
     """
     return x / (x.pow(2).mean(-1, keepdim=True).add(eps)).sqrt()
+
+
+class InputProjection(nn.Module):
+    """Goal-free input projection layer ("layer -1").
+
+    A small pre-norm MLP applied to the token embeddings before the EIGRN
+    blocks.  It has no goal bias injection (the slow goal stream never touches
+    its output); its purpose is to provide a learned, nonlinear input feature
+    space for the first block and its goal adapter.
+    """
+
+    def __init__(self, d_model: int, mult: int = 2, eps: float = _EPS):
+        super().__init__()
+        self.norm = RMSNorm(d_model, eps=eps)
+        hid = d_model * mult
+        self.fc1 = nn.Linear(d_model, hid)
+        self.fc2 = nn.Linear(hid, d_model)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x + self.fc2(F.gelu(self.fc1(self.norm(x))))
 
 
 class RMSNorm(nn.Module):
@@ -855,6 +882,11 @@ class EIGRN(nn.Module):
         # makes the untrained logits explode to logsumexp ~ 680 (CE ~ 680) and
         # destabilises training.  Stage 7 used std = D**-0.5; we match that.
         nn.init.normal_(self.embed.weight, std=cfg.d_model**-0.5)
+        self.input_proj = (
+            InputProjection(cfg.d_model, getattr(cfg, "input_projection_mult", 2))
+            if getattr(cfg, "input_projection", False)
+            else None
+        )
         self.blocks = nn.ModuleList([EIGRNBlock(cfg) for _ in range(cfg.n_layers)])
         # deep slow goal/prediction stream (optional; parallel to the blocks)
         self.goal_stack = (
@@ -965,6 +997,9 @@ class EIGRN(nn.Module):
         assert len(states) == len(self.blocks), "state/block count mismatch"
 
         x = self.embed(input_ids)  # (B,T,D)
+        if self.input_proj is not None:
+            # goal-free input projection layer ("layer -1")
+            x = self.input_proj(x)
 
         states_out: List[LayerState] = []
         sparse = self._zero(device)
