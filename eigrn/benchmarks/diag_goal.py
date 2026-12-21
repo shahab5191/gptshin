@@ -55,8 +55,9 @@ def main():
     if token_mode:
         og = m.goal_stack.forward_token
 
-        def gw(i, x, gp, gs, use_fused_scan=True):
-            o = og(i, x, gp, gs, use_fused_scan=use_fused_scan)
+        def gw(i, x, gp, gs, use_fused_scan=True, chunk_size=None):
+            o = og(i, x, gp, gs, use_fused_scan=use_fused_scan,
+                   chunk_size=chunk_size)
             r = m.goal_stack.max_rate * torch.sigmoid(
                 m.goal_stack.rate_proj[i](x)
                 + m.goal_stack.rate_bias[i].view(1, 1, -1)
