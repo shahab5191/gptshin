@@ -70,6 +70,7 @@ from stage9.layers.episodic_memory import (
     EpisodicMemoryBank,
     MemoryState,
 )
+from stage9.layers.long_term_memory import LongTermMemoryBank
 from stage9.ops.associative_scan import parallel_scan
 from stage9.ops.fused_scan import fused_scan
 from stage9.ops.fused_memory import fused_logits, fused_read_update
@@ -185,6 +186,25 @@ class EIGRNConfig:
     #   goal-conditioned Q/A bias injection.
     input_projection: bool = False
     input_projection_mult: int = 2
+    # ---- long-term memory consolidation + iterative think loop ------------- #
+    # lterm: maintain a second, larger, slowly-decaying episodic bank per layer.
+    #   Short-term slots that survive >= lterm_persist_chunks chunks accumulate
+    #   a surprise-weighted priority (surprise * (T - persistence)) and are
+    #   promoted to the long-term bank when they cross T.
+    lterm: bool = False
+    lterm_slots: int = 512
+    lterm_decay: float = 0.99          # per-chunk mask decay of the LTM bank
+    lterm_read_threshold: float = 0.5
+    lterm_lambda_age: float = 0.0
+    lterm_merge_threshold: float = 1.0
+    lterm_persist_chunks: int = 4      # T: promotion threshold (chunks survived)
+    lterm_promote_topk: int = 2        # max promotions per layer per chunk
+    lterm_gain_init: float = 0.0       # logit init; sigmoid(0.0)=0.5
+    # think_iters: causal per-token iterative loop between the goal state, the
+    #   short-term bank and (if enabled) the long-term bank before applying the
+    #   resulting Q/A biases to the block.  0 disables the loop.
+    think_iters: int = 0
+    think_dim: int = 128
     rho_target: float = 0.25
     lambda_sparse: float = 0.1
     lambda_aux: float = 0.05
@@ -224,12 +244,22 @@ class LayerState:
     h: torch.Tensor  # (B, D)
     mem: MemoryState
     g: Optional[torch.Tensor] = None  # (B, goal_dim) when goal_stack
+    mem_lt: Optional[MemoryState] = None  # long-term bank when lterm
+    persist: Optional[torch.Tensor] = None  # (B, N_stm) STM persistence
+    prio: Optional[torch.Tensor] = None     # (B, N_stm) LTM consolidation prio
+    slot_surp: Optional[torch.Tensor] = None  # (B, N_stm) stored write surprise
+    slot_mask: Optional[torch.Tensor] = None  # (B, N_stm, G) stored write mask
 
     def detach(self) -> "LayerState":
         return LayerState(
             h=self.h.detach(),
             mem=self.mem.detach(),
             g=self.g.detach() if self.g is not None else None,
+            mem_lt=self.mem_lt.detach() if self.mem_lt is not None else None,
+            persist=self.persist.detach() if self.persist is not None else None,
+            prio=self.prio.detach() if self.prio is not None else None,
+            slot_surp=self.slot_surp.detach() if self.slot_surp is not None else None,
+            slot_mask=self.slot_mask.detach() if self.slot_mask is not None else None,
         )
 
     def to(self, device: torch.device | str) -> "LayerState":
@@ -237,6 +267,11 @@ class LayerState:
             h=self.h.to(device),
             mem=self.mem.to(device),
             g=self.g.to(device) if self.g is not None else None,
+            mem_lt=self.mem_lt.to(device) if self.mem_lt is not None else None,
+            persist=self.persist.to(device) if self.persist is not None else None,
+            prio=self.prio.to(device) if self.prio is not None else None,
+            slot_surp=self.slot_surp.to(device) if self.slot_surp is not None else None,
+            slot_mask=self.slot_mask.to(device) if self.slot_mask is not None else None,
         )
 
 
@@ -314,6 +349,12 @@ class _BlockStats:
     m_eff: torch.Tensor  # (B, T, G) hard binary mask (STE forward value)
     cos: torch.Tensor  # (B, T)    cosine(Q, matched key)
     conf: torch.Tensor  # (B, T)    1 - surprise  (match confidence)
+    mem_lt: Optional[MemoryState] = None
+    persist: Optional[torch.Tensor] = None
+    prio: Optional[torch.Tensor] = None
+    slot_surp: Optional[torch.Tensor] = None
+    slot_mask: Optional[torch.Tensor] = None
+    promoted_count: Optional[torch.Tensor] = None  # scalar (for diagnostics)
 
 
 class GoalStack(nn.Module):
@@ -595,6 +636,43 @@ class EIGRNBlock(nn.Module):
         )
         self.controller = CircuitController(d_model=D, g_blocks=G, tau=cfg.tau)
 
+        # ---- long-term memory bank + iterative think loop ---------------- #
+        self.lterm = (
+            LongTermMemoryBank(
+                n_slots=int(getattr(cfg, "lterm_slots", 512)),
+                d_k=d_k,
+                g_blocks=G,
+                read_threshold=float(getattr(cfg, "lterm_read_threshold", 0.5)),
+                decay_per_chunk=float(getattr(cfg, "lterm_decay", 0.99)),
+                lambda_age=float(getattr(cfg, "lterm_lambda_age", 0.0)),
+                merge_threshold=float(getattr(cfg, "lterm_merge_threshold", 1.0)),
+            )
+            if getattr(cfg, "lterm", False)
+            else None
+        )
+        if self.lterm is not None:
+            self.lterm_gain = nn.Parameter(
+                torch.tensor(float(getattr(cfg, "lterm_gain_init", 0.0)))
+            )
+        else:
+            self.register_parameter("lterm_gain", None)
+        self.goal_dim_block = int(cfg.goal_dim) if getattr(cfg, "goal_stack", False) else 0
+        self.think_iters = int(getattr(cfg, "think_iters", 0))
+        if self.think_iters > 0:
+            Td = int(getattr(cfg, "think_dim", 128))
+            self.think_dim = Td
+            lterm_part = (G + 1) if self.lterm is not None else 0
+            self.think_init = nn.Linear(D + self.goal_dim_block, Td)
+            self.think_cell = nn.GRUCell(
+                G + lterm_part + 1 + self.goal_dim_block, Td
+            )
+            self.think_q = nn.Linear(Td, d_k)
+            self.think_bq = nn.Linear(Td, d_k)
+            self.think_ba = nn.Linear(Td, D)
+            for lin in (self.think_bq, self.think_ba):
+                nn.init.zeros_(lin.weight)
+                nn.init.zeros_(lin.bias)
+
         # ---- routing-gate initialisation ------------------------------- #
         # At cold start the memory bank is empty, so ``P_mem = 0`` and the
         # blended probability ``P_s = beta * P_tok``.  If every block starts
@@ -626,6 +704,12 @@ class EIGRNBlock(nn.Module):
         mem0: MemoryState,
         goal_bq: Optional[torch.Tensor] = None,
         goal_ba: Optional[torch.Tensor] = None,
+        goal_ctx_tok: Optional[torch.Tensor] = None,
+        mem_lt0: Optional[MemoryState] = None,
+        persist0: Optional[torch.Tensor] = None,
+        prio0: Optional[torch.Tensor] = None,
+        slot_surp0: Optional[torch.Tensor] = None,
+        slot_mask0: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, MemoryState, _BlockStats]:
         """Process one layer over the full sequence ``x`` of shape ``(B,T,D)``.
 
@@ -653,6 +737,26 @@ class EIGRNBlock(nn.Module):
 
         h = h0
         mem: MemoryState = mem0
+        # long-term memory state + STM persistence/promotion bookkeeping
+        mem_lt: Optional[MemoryState] = mem_lt0
+        persist = persist0
+        prio = prio0
+        slot_surp = slot_surp0
+        slot_mask = slot_mask0
+        if self.lterm is not None:
+            if mem_lt is None:
+                mem_lt = self.lterm.init_state(B, x.device)
+            if persist is None:
+                persist = torch.zeros(B, self.memory.n_slots, device=x.device)
+            if prio is None:
+                prio = torch.zeros(B, self.memory.n_slots, device=x.device)
+            if slot_surp is None:
+                slot_surp = torch.zeros(B, self.memory.n_slots, device=x.device)
+            if slot_mask is None:
+                slot_mask = torch.zeros(
+                    B, self.memory.n_slots, self.cfg.g_blocks, device=x.device
+                )
+        promoted_total = None
 
         # Feature flag: the fused read+surprise+update path is only used when
         # none of the special memory extensions are active.  temporal / read_threshold
@@ -667,6 +771,7 @@ class EIGRNBlock(nn.Module):
             and self.memory.write_topk == 1
             and self.memory.write_threshold == 0.0
             and not self.coactivate
+            and self.lterm is None
         )
 
         H_parts: List[torch.Tensor] = []
@@ -678,10 +783,12 @@ class EIGRNBlock(nn.Module):
         for s in range(S):
             c0 = s * C
             c1 = min(c0 + C, T)
+            Cs = c1 - c0
+            G = self.cfg.g_blocks
 
             x_s = z[:, c0:c1]  # (B,Cs,D) controller features
             U_s = U[:, c0:c1]
-            A_s = A[:, c0:c1]
+            A_logit_s = A_logits[:, c0:c1]
             Q_s = Q[:, c0:c1]
             K_s = K_in[:, c0:c1]
             Pt_s = P_tok[:, c0:c1]
@@ -696,9 +803,51 @@ class EIGRNBlock(nn.Module):
                     Q_s = Q_s + goal_bq[:, c0:c1, :]
             if goal_ba is not None:
                 if goal_ba.shape[1] == S:
-                    A_s = torch.sigmoid(A_logits[:, c0:c1] + goal_ba[:, s : s + 1, :])
+                    A_logit_s = A_logit_s + goal_ba[:, s : s + 1, :]
                 else:
-                    A_s = torch.sigmoid(A_logits[:, c0:c1] + goal_ba[:, c0:c1, :])
+                    A_logit_s = A_logit_s + goal_ba[:, c0:c1, :]
+
+            # ---- iterative think loop (causal per-token refinement) ----- #
+            # Reads the *pre-chunk* STM/LTM snapshots (mem, mem_lt) and the
+            # causal per-token goal state; iterates K times, then produces
+            # per-token Q/A biases applied to the block.
+            if self.think_iters > 0:
+                gdim = self.goal_dim_block
+                g_s = None
+                if gdim > 0:
+                    if goal_ctx_tok is None:
+                        g_s = x_s.new_zeros(B, Cs, gdim)
+                    elif goal_ctx_tok.shape[1] == T:
+                        g_s = goal_ctx_tok[:, c0:c1]
+                    else:
+                        g_s = goal_ctx_tok[:, s : s + 1].expand(B, Cs, gdim)
+                    init_in = torch.cat([x_s, g_s], dim=-1)
+                else:
+                    init_in = x_s
+                Td = self.think_dim
+                zt = torch.tanh(self.think_init(init_in)).reshape(B * Cs, Td)
+                for _ in range(self.think_iters):
+                    qk = _rms_norm(self.think_q(zt)).reshape(B, Cs, self.d_k)
+                    if self.use_memory:
+                        logits_k = self.memory._read_raw(qk, mem)
+                        Wk = self.memory.top_r_weights(logits_k)
+                        Pk = torch.einsum("bcn,bng->bcg", Wk, mem.masks)
+                        surpk = self.memory.surprise(logits_k).unsqueeze(-1)
+                    else:
+                        Pk = zt.new_zeros(B, Cs, G)
+                        surpk = zt.new_ones(B, Cs, 1)
+                    parts = [Pk, surpk]
+                    if self.lterm is not None:
+                        _, _, Plt, surplt = self.lterm.read_chunk(qk, mem_lt)
+                        parts += [Plt, surplt.unsqueeze(-1)]
+                    if g_s is not None:
+                        parts.append(g_s)
+                    inp_flat = torch.cat(parts, dim=-1).reshape(B * Cs, -1)
+                    zt = self.think_cell(inp_flat, zt)
+                zt = zt.reshape(B, Cs, Td)
+                Q_s = Q_s + self.think_bq(zt)
+                A_logit_s = A_logit_s + self.think_ba(zt)
+            A_s = torch.sigmoid(A_logit_s)
 
             # ---- episodic read ----------------------------------------- #
             if self.use_memory:
@@ -732,9 +881,22 @@ class EIGRNBlock(nn.Module):
                 )
                 keys_read = None
 
+            # ---- long-term memory read (separate data-injection path) --- #
+            P_mem_lt_s = None
+            surprise_lt_s = None
+            if self.lterm is not None and self.use_memory:
+                _, _, P_mem_lt_s, surprise_lt_s = self.lterm.read_chunk(Q_s, mem_lt)
+            P_mem_for_gate = P_mem_s
+            if self.coactivate and self.use_memory and P_mem_lt_s is not None:
+                pass  # LTM is added as a separate co-activation term below
+            elif P_mem_lt_s is not None:
+                P_mem_for_gate = (
+                    P_mem_s + torch.sigmoid(self.lterm_gain) * P_mem_lt_s
+                ).clamp(0.0, 1.0)
+
             # ---- gate fusion & STE routing ----------------------------- #
             # Soft blended probability (spec §3.2): beta weights token vs memory.
-            P_s = beta_s * Pt_s + (1.0 - beta_s) * P_mem_s  # (B,Cs,G)
+            P_s = beta_s * Pt_s + (1.0 - beta_s) * P_mem_for_gate  # (B,Cs,G)
             if self.dense:
                 # M4 "dense" baseline: routing mask forced to all-ones (no
                 # sparsity).  Keeps params for parameter-matching; disables the
@@ -765,6 +927,17 @@ class EIGRNBlock(nn.Module):
                 U_current = U_s * m_tok_exp               # current path
                 U_memory = U_s * m_mem_exp                # remembered path
                 U_tilde_s = U_current + gain * U_memory   # additive co-activation
+                if self.lterm is not None and P_mem_lt_s is not None:
+                    # soft graded data injection from long-term memory
+                    m_lt_exp = P_mem_lt_s.repeat_interleave(
+                        self.d_model // G, dim=-1
+                    )
+                    conf_lt = (1.0 - surprise_lt_s).clamp(0.0, 1.0)
+                    gain_lt = (
+                        torch.sigmoid(self.lterm_gain) * conf_lt
+                    ).unsqueeze(-1)
+                    U_lt = U_s * m_lt_exp
+                    U_tilde_s = U_tilde_s + gain_lt * U_lt
             else:
                 U_tilde_s = U_s * m_tilde_s  # (B,Cs,D)
             b_s = (1.0 - A_s) * U_tilde_s  # (B,Cs,D)
@@ -832,6 +1005,63 @@ class EIGRNBlock(nn.Module):
                     # Preserve the reference's global chunk-counter advance (used
                     # only for temporal grounding; a no-op here but kept consistent).
                     self.memory.step_counter += 1
+                elif self.lterm is not None:
+                    (new_mem, persist_new, slot_surp_new, written,
+                     slot_mask_new) = self.memory.update_chunk(
+                        K_s, write_mask, W_s, surprise_s, mem,
+                        persistence=persist, slot_surprise=slot_surp,
+                        slot_mask=slot_mask,
+                    )
+                    T_thr = float(getattr(self.cfg, "lterm_persist_chunks", 4))
+                    # Persistence-weighted consolidation priority:
+                    # surviving slots accumulate surprise * (T - persistence);
+                    # when persistence crosses T they are promoted to LTM.
+                    surv = (~written) & (persist > 0)
+                    w_age = (T_thr - persist).clamp(min=0.0) / max(T_thr, 1.0)
+                    contrib = torch.where(
+                        surv, slot_surp_new * w_age, torch.zeros_like(prio)
+                    )
+                    prio_new = torch.where(
+                        written, slot_surp_new, prio + contrib
+                    )
+                    prio_new = torch.where(
+                        persist_new > 0, prio_new, torch.zeros_like(prio_new)
+                    )
+                    crossing = (
+                        (persist_new >= T_thr) & (persist < T_thr)
+                        & (prio_new > 0)
+                    )
+                    score = torch.where(
+                        crossing, prio_new, torch.zeros_like(prio_new)
+                    )
+                    kprom = min(
+                        int(getattr(self.cfg, "lterm_promote_topk", 2)),
+                        self.memory.n_slots,
+                    )
+                    topv, topi = torch.topk(score, kprom, dim=1)
+                    valid = topv > 0
+                    ck = new_mem.keys.gather(
+                        1, topi.unsqueeze(-1).expand(-1, -1, self.d_k)
+                    )
+                    cm = slot_mask_new.gather(
+                        1, topi.unsqueeze(-1).expand(-1, -1, G)
+                    )
+                    norm = 1.0 + 0.5 * max(T_thr - 1.0, 0.0)
+                    wprom = (topv / norm).clamp(0.0, 1.0)
+                    mem_lt = self.lterm.promote(
+                        ck.detach(), cm.detach(), wprom.detach(),
+                        valid.detach(), mem_lt,
+                    )
+                    n_prom = valid.sum()
+                    promoted_total = (
+                        n_prom if promoted_total is None
+                        else promoted_total + n_prom
+                    )
+                    mem = new_mem.detach()
+                    persist = persist_new.detach()
+                    prio = prio_new.detach()
+                    slot_surp = slot_surp_new.detach()
+                    slot_mask = slot_mask_new.detach()
                 else:
                     mem = self.memory.update_chunk(K_s, write_mask, W_s, surprise_s, mem)
                     mem = mem.detach()
@@ -848,6 +1078,12 @@ class EIGRNBlock(nn.Module):
             m_eff=torch.cat(m_eff_parts, dim=1),
             cos=torch.cat(cos_parts, dim=1),
             conf=torch.cat(conf_parts, dim=1),
+            mem_lt=mem_lt,
+            persist=persist,
+            prio=prio,
+            slot_surp=slot_surp,
+            slot_mask=slot_mask,
+            promoted_count=promoted_total,
         )
 
         # Residual + FFN.
@@ -961,14 +1197,28 @@ class EIGRN(nn.Module):
         """Fresh per-layer resume state (zero hidden + fresh memory)."""
         use_goal = self.goal_stack is not None
         gdim = self.cfg.goal_dim if use_goal else 0
-        return [
-            LayerState(
-                h=torch.zeros(batch_size, self.d_model, device=device),
-                mem=block.memory.init_state(batch_size, device),
-                g=(torch.zeros(batch_size, gdim, device=device) if use_goal else None),
+        out = []
+        for block in self.blocks:
+            lt = block.lterm is not None
+            out.append(
+                LayerState(
+                    h=torch.zeros(batch_size, self.d_model, device=device),
+                    mem=block.memory.init_state(batch_size, device),
+                    g=(torch.zeros(batch_size, gdim, device=device) if use_goal else None),
+                    mem_lt=(block.lterm.init_state(batch_size, device) if lt else None),
+                    persist=(torch.zeros(batch_size, block.memory.n_slots, device=device) if lt else None),
+                    prio=(torch.zeros(batch_size, block.memory.n_slots, device=device) if lt else None),
+                    slot_surp=(torch.zeros(batch_size, block.memory.n_slots, device=device) if lt else None),
+                    slot_mask=(
+                        torch.zeros(
+                            batch_size, block.memory.n_slots,
+                            block.cfg.g_blocks, device=device,
+                        )
+                        if lt else None
+                    ),
+                )
             )
-            for block in self.blocks
-        ]
+        return out
 
     # -- core ------------------------------------------------------------- #
     def _core_forward(
@@ -1018,6 +1268,7 @@ class EIGRN(nn.Module):
             goal_bq = None
             goal_ba = None
             g_state_new = None
+            g_tok = None
             if use_goal:
                 g_in = states[i].g
                 if g_in is None:
@@ -1044,10 +1295,28 @@ class EIGRN(nn.Module):
                     )
                 g_prev = g_out
                 top_g = g_out
+                # causal per-token goal context for the block's think loop
+                if goal_mode == "token" and g_out.shape[1] == T:
+                    g_tok = g_out
+                else:
+                    parts_g = []
+                    for _s in range(S):
+                        _c0 = _s * C
+                        _c1 = min(_c0 + C, T)
+                        parts_g.append(
+                            g_out[:, _s : _s + 1].expand(B, _c1 - _c0, g_out.shape[-1])
+                        )
+                    g_tok = torch.cat(parts_g, dim=1)
 
             x, h_last, mem_last, stats = block(
                 x, states[i].h, states[i].mem,
                 goal_bq=goal_bq, goal_ba=goal_ba,
+                goal_ctx_tok=g_tok,
+                mem_lt0=states[i].mem_lt,
+                persist0=states[i].persist,
+                prio0=states[i].prio,
+                slot_surp0=states[i].slot_surp,
+                slot_mask0=states[i].slot_mask,
             )
 
             # Detached resume snapshot.
@@ -1057,6 +1326,11 @@ class EIGRN(nn.Module):
                     h=h_last.detach(),
                     mem=mem_last,
                     g=(g_state_new.detach() if g_state_new is not None else None),
+                    mem_lt=(stats.mem_lt.detach() if stats.mem_lt is not None else None),
+                    persist=(stats.persist.detach() if stats.persist is not None else None),
+                    prio=(stats.prio.detach() if stats.prio is not None else None),
+                    slot_surp=(stats.slot_surp.detach() if stats.slot_surp is not None else None),
+                    slot_mask=(stats.slot_mask.detach() if stats.slot_mask is not None else None),
                 )
             )
 

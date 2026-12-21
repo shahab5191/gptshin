@@ -404,6 +404,9 @@ class EpisodicMemoryBank(nn.Module):
         attn_weights: torch.Tensor,
         surprise: torch.Tensor,
         state: MemoryState,
+        persistence: torch.Tensor | None = None,
+        slot_surprise: torch.Tensor | None = None,
+        slot_mask: torch.Tensor | None = None,
     ) -> MemoryState:
         r"""Apply one chunk's write to the memory and return a new state.
 
@@ -463,6 +466,20 @@ class EpisodicMemoryBank(nn.Module):
         ages = age_next
         timestamps = state.timestamps
 
+        track = persistence is not None
+        if track:
+            written = torch.zeros_like(ages, dtype=torch.bool)
+            write_surp = torch.zeros_like(ages)
+            write_mask_val = torch.zeros_like(masks)
+            if slot_surprise is None:
+                slot_surprise = torch.zeros_like(persistence)
+            if slot_mask is None:
+                slot_mask = torch.zeros_like(masks)
+        else:
+            written = None
+            write_surp = None
+            write_mask_val = None
+
         if C > 0:
             # Candidate tokens per batch: the most surprising within the chunk,
             # filtered by a surprise threshold.  High surprise => the memory
@@ -485,8 +502,18 @@ class EpisodicMemoryBank(nn.Module):
                     keep_mask = torch.ones_like(cand_idx, dtype=torch.bool)
 
             n_cand = cand_idx.shape[1]
-            # multi-slot eviction: the n_cand oldest slots per batch
-            oldest_full = torch.topk(ages, n_cand, dim=1, largest=True).indices  # (B, n_cand)
+            cand_surp = surprise.gather(1, cand_idx)  # (B, n_cand)
+            # multi-slot eviction: the n_cand oldest slots per batch.
+            # When tracking long-term persistence and temporal timestamps are
+            # available, evict by true write time (LRU by last write) so that
+            # surviving slots keep accumulating persistence instead of being
+            # tie-evicted merely because hit-resets zeroed their ages.
+            if track and timestamps is not None:
+                oldest_full = torch.topk(
+                    -timestamps, n_cand, dim=1, largest=True
+                ).indices
+            else:
+                oldest_full = torch.topk(ages, n_cand, dim=1, largest=True).indices  # (B, n_cand)
 
             keys = keys.clone()
             masks = masks.clone()
@@ -523,6 +550,20 @@ class EpisodicMemoryBank(nn.Module):
                     torch.where(sel, torch.zeros_like(ages[b_idx, evict]),
                                 ages[b_idx, evict]),
                 )
+                if track:
+                    written = written.index_put(
+                        (b_idx, evict), sel | written[b_idx, evict]
+                    )
+                    write_surp = write_surp.index_put(
+                        (b_idx, evict),
+                        torch.where(sel, cand_surp[:, 0],
+                                    write_surp[b_idx, evict]),
+                    )
+                    write_mask_val = write_mask_val.index_put(
+                        (b_idx, evict),
+                        torch.where(sel.unsqueeze(-1), m_star,
+                                    write_mask_val[b_idx, evict]),
+                    )
                 if timestamps is not None:
                     t_star = torch.where(sel, t_now, timestamps[b_idx, evict])
                     timestamps = timestamps.index_put(
@@ -545,6 +586,20 @@ class EpisodicMemoryBank(nn.Module):
                         torch.where(sel, torch.zeros_like(ages[b_idx, evict]),
                                     ages[b_idx, evict]),
                     )
+                    if track:
+                        written = written.index_put(
+                            (b_idx, evict), sel | written[b_idx, evict]
+                        )
+                        write_surp = write_surp.index_put(
+                            (b_idx, evict),
+                            torch.where(sel, cand_surp[:, j],
+                                        write_surp[b_idx, evict]),
+                        )
+                        write_mask_val = write_mask_val.index_put(
+                            (b_idx, evict),
+                            torch.where(sel.unsqueeze(-1), m_star,
+                                        write_mask_val[b_idx, evict]),
+                        )
                     if timestamps is not None:
                         t_star = torch.where(sel, t_now, timestamps[b_idx, evict])
                         timestamps = timestamps.index_put(
@@ -554,9 +609,31 @@ class EpisodicMemoryBank(nn.Module):
         # advance the global chunk counter (for temporal grounding)
         self.step_counter += 1
 
-        return MemoryState(
+        new_state = MemoryState(
             keys=keys, masks=masks, ages=ages, timestamps=timestamps
         )
+        if not track:
+            return new_state
+        old_active = persistence > 0
+        new_persist = torch.where(
+            written,
+            torch.ones_like(persistence),
+            torch.where(old_active, persistence + 1.0,
+                        torch.zeros_like(persistence)),
+        )
+        new_slot_surp = torch.where(
+            written,
+            write_surp.to(persistence.dtype),
+            torch.where(old_active, slot_surprise.to(persistence.dtype),
+                        torch.zeros_like(persistence)),
+        )
+        new_slot_mask = torch.where(
+            written.unsqueeze(-1),
+            write_mask_val,
+            torch.where(old_active.unsqueeze(-1), slot_mask,
+                        torch.zeros_like(masks)),
+        )
+        return new_state, new_persist, new_slot_surp, written, new_slot_mask
 
 
 class CircuitController(nn.Module):

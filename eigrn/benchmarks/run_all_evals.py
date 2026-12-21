@@ -99,7 +99,8 @@ def build_model(kind: str, vocab_size: int, cfg: dict) -> nn.Module:
                 **cfg,
             )
             return EIGRN(c)
-    if kind in ("m6_eigrn_goal", "m7_eigrn_walker", "m8_eigrn_walker_proj"):
+    if kind in ("m6_eigrn_goal", "m7_eigrn_walker", "m8_eigrn_walker_proj",
+                "m9_eigrn_cognitive"):
         # Stage9 reference EIGRN-Human + deep slow goal stack (GoalStack): a
         # parallel deep stream of goal latents (chained in depth) that biases
         # memory query Q and recurrent forget gate A through shallow zero-init
@@ -171,6 +172,25 @@ CFGS = {
         input_projection=True,
         lambda_sparse=0.0, lambda_aux=0.0,
     ),
+    # m9_eigrn_cognitive: m8 + long-term memory consolidation (STM persistence
+    # -> surprise-weighted promotion to a 512-slot slow LTM bank per layer) +
+    # causal per-token iterative think loop (K=2) between goal, STM and LTM.
+    "m9_eigrn_cognitive": dict(
+        d_model=768, n_layers=8, g_blocks=64, d_k=64, n_slots=128, top_r=4,
+        chunk_size=256,
+        use_memory=True, temporal_memory=True, read_threshold=0.5,
+        write_topk=3, write_threshold=0.3, coactivate=True,
+        learnable_read_threshold=False, gain_bias=True, gain_bias_init=0.0,
+        goal_stack=True, goal_dim=256, goal_aux_weight=0.05,
+        goal_mode="token", goal_max_rate=0.1,
+        input_projection=True,
+        lterm=True, lterm_slots=512, lterm_decay=0.99,
+        lterm_read_threshold=0.5, lterm_lambda_age=0.0,
+        lterm_merge_threshold=1.0, lterm_persist_chunks=2,
+        lterm_promote_topk=2, lterm_gain_init=0.0,
+        think_iters=2, think_dim=128,
+        lambda_sparse=0.0, lambda_aux=0.0,
+    ),
 }
 
 # Per-model micro-batch, chosen to keep peak VRAM < 12 GB while maximizing GPU
@@ -195,6 +215,8 @@ MICRO_BATCH = {
     "m7_eigrn_walker": 12,
     # m8 = m7 + input projection layer (~87.7M total, 75.1M non-embed)
     "m8_eigrn_walker_proj": 12,
+    # m9 = m8 + LTM + think loop (~91.3M total, ~78.7M non-embed)
+    "m9_eigrn_cognitive": 12,
 }
 
 

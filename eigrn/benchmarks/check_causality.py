@@ -45,6 +45,13 @@ def main():
             for lin in getattr(model.goal_stack, "adapter", []):
                 torch.nn.init.normal_(lin.weight, std=0.1)
                 torch.nn.init.zeros_(lin.bias)
+    # activate the think-loop output paths too (zero-init by default)
+    with torch.no_grad():
+        for mod in model.modules():
+            if hasattr(mod, "think_bq") and hasattr(mod, "think_ba"):
+                for lin in (mod.think_bq, mod.think_ba):
+                    torch.nn.init.normal_(lin.weight, std=0.05)
+                    torch.nn.init.zeros_(lin.bias)
     T = args.T
     torch.manual_seed(1)
     a = torch.randint(0, tok.vocab_size, (1, T))
