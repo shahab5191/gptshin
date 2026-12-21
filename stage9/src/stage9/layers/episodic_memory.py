@@ -407,6 +407,8 @@ class EpisodicMemoryBank(nn.Module):
         persistence: torch.Tensor | None = None,
         slot_surprise: torch.Tensor | None = None,
         slot_mask: torch.Tensor | None = None,
+        attn_extra: torch.Tensor | None = None,
+        attn_extra_scale: float = 0.0,
     ) -> MemoryState:
         r"""Apply one chunk's write to the memory and return a new state.
 
@@ -448,6 +450,10 @@ class EpisodicMemoryBank(nn.Module):
         # slots it read, so it is reinforced at full strength.  This keeps
         # freshly-inserted keys/masks from being diluted by later writes.
         W = attn_weights  # (B,C,N)
+        if attn_extra is not None and attn_extra_scale > 0.0:
+            # recall-driven reconsolidation: extra read attention (e.g. from
+            # the think loop) also modifies the recalled slots on write-back
+            W = W + attn_extra_scale * attn_extra
         w_slot = W.sum(dim=1)  # (B,N)   -- per-slot mass summed over chunk
         reinforce = (1.0 - surprise).clamp(0.0, 1.0)  # (B,C) match confidence
         dM = torch.einsum("bcn,bcg,bc->bng", W, m_eff, reinforce)  # (B,N,G)

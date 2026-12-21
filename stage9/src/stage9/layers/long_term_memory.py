@@ -72,19 +72,39 @@ class LongTermMemoryBank(nn.Module):
         surprise = 1.0 - torch.exp(m - lse)
         return logits, W, P_mem, surprise
 
-    def promote(
+    def update_chunk(
         self,
-        cand_keys: torch.Tensor,   # (B,K,d_k)
-        cand_masks: torch.Tensor,  # (B,K,G)
-        weights: torch.Tensor,     # (B,K) in [0,1]
-        valid: torch.Tensor,       # (B,K) bool
+        cand_keys: torch.Tensor,
+        cand_masks: torch.Tensor,
+        weights: torch.Tensor,
+        valid: torch.Tensor,
         state: MemoryState,
+        W_read: torch.Tensor | None = None,
+        K_in: torch.Tensor | None = None,
+        mask_in: torch.Tensor | None = None,
+        surprise_read: torch.Tensor | None = None,
+        recon_eta: float = 0.0,
     ) -> MemoryState:
-        """Consolidate candidate entries, merging similar slots or using LRU."""
+        """Decay, reconsolidate recalled slots, then consolidate new ones.
+
+        When ``recon_eta > 0`` the slots read during this chunk (weights
+        ``W_read`` over queries, confidence ``1 - surprise_read``) are updated
+        toward the current chunk's key/mask content (``K_in`` / ``mask_in``):
+        recalling a memory modifies it, and hit slots get their age reset.
+        """
         # decay masks slowly and age all slots
         keys = state.keys
         masks = state.masks * self.decay_per_chunk
         ages = state.ages + 1.0
+        if (recon_eta > 0.0 and W_read is not None and K_in is not None
+                and mask_in is not None and surprise_read is not None):
+            conf = (1.0 - surprise_read).clamp(0.0, 1.0)  # (B,Cs)
+            dM = torch.einsum("bcn,bcg,bc->bng", W_read, mask_in, conf)
+            dK = torch.einsum("bcn,bcd,bc->bnd", W_read, K_in, conf)
+            keys = _rms_norm(keys + recon_eta * dK)
+            masks = (masks + recon_eta * dM).clamp(0.0, 1.0)
+            hit = W_read.sum(dim=1) > 1e-3  # (B,N)
+            ages = torch.where(hit, torch.zeros_like(ages), ages)
         B, K, _ = cand_keys.shape
         b_idx = torch.arange(B, device=keys.device)
         for j in range(K):
@@ -119,3 +139,14 @@ class LongTermMemoryBank(nn.Module):
             ages = ages.index_put((b_idx, target), app_age.to(ages.dtype))
         return MemoryState(keys=keys.detach(), masks=masks.detach(),
                            ages=ages.detach(), timestamps=None)
+
+    def promote(
+        self,
+        cand_keys: torch.Tensor,   # (B,K,d_k)
+        cand_masks: torch.Tensor,  # (B,K,G)
+        weights: torch.Tensor,     # (B,K) in [0,1]
+        valid: torch.Tensor,       # (B,K) bool
+        state: MemoryState,
+    ) -> MemoryState:
+        """Consolidate candidate entries, merging similar slots or using LRU."""
+        return self.update_chunk(cand_keys, cand_masks, weights, valid, state)

@@ -205,6 +205,14 @@ class EIGRNConfig:
     #   resulting Q/A biases to the block.  0 disables the loop.
     think_iters: int = 0
     think_dim: int = 128
+    # ---- recall-driven reconsolidation ------------------------------------- #
+    # Every recall modifies the recalled trace: hit slots in STM (already
+    # reinforced by the main read) and LTM get updated toward the current
+    # key/mask content, weighted by read attention & confidence; LTM hit ages
+    # are reset.  Think-loop reads can also contribute (recon_think weight).
+    recon: bool = False
+    recon_eta_ltm: float = 0.05
+    recon_think: float = 0.5
     rho_target: float = 0.25
     lambda_sparse: float = 0.1
     lambda_aux: float = 0.05
@@ -657,6 +665,9 @@ class EIGRNBlock(nn.Module):
         else:
             self.register_parameter("lterm_gain", None)
         self.goal_dim_block = int(cfg.goal_dim) if getattr(cfg, "goal_stack", False) else 0
+        self.recon = bool(getattr(cfg, "recon", False))
+        self.recon_eta_ltm = float(getattr(cfg, "recon_eta_ltm", 0.05))
+        self.recon_think = float(getattr(cfg, "recon_think", 0.5))
         self.think_iters = int(getattr(cfg, "think_iters", 0))
         if self.think_iters > 0:
             Td = int(getattr(cfg, "think_dim", 128))
@@ -811,6 +822,8 @@ class EIGRNBlock(nn.Module):
             # Reads the *pre-chunk* STM/LTM snapshots (mem, mem_lt) and the
             # causal per-token goal state; iterates K times, then produces
             # per-token Q/A biases applied to the block.
+            w_think_stm_sum = None
+            w_think_lt_sum = None
             if self.think_iters > 0:
                 gdim = self.goal_dim_block
                 g_s = None
@@ -831,6 +844,11 @@ class EIGRNBlock(nn.Module):
                     if self.use_memory:
                         logits_k = self.memory._read_raw(qk, mem)
                         Wk = self.memory.top_r_weights(logits_k)
+                        if self.recon:
+                            w_think_stm_sum = (
+                                Wk if w_think_stm_sum is None
+                                else w_think_stm_sum + Wk
+                            )
                         Pk = torch.einsum("bcn,bng->bcg", Wk, mem.masks)
                         surpk = self.memory.surprise(logits_k).unsqueeze(-1)
                     else:
@@ -838,7 +856,12 @@ class EIGRNBlock(nn.Module):
                         surpk = zt.new_ones(B, Cs, 1)
                     parts = [Pk, surpk]
                     if self.lterm is not None:
-                        _, _, Plt, surplt = self.lterm.read_chunk(qk, mem_lt)
+                        _, Wlt, Plt, surplt = self.lterm.read_chunk(qk, mem_lt)
+                        if self.recon:
+                            w_think_lt_sum = (
+                                Wlt if w_think_lt_sum is None
+                                else w_think_lt_sum + Wlt
+                            )
                         parts += [Plt, surplt.unsqueeze(-1)]
                     if g_s is not None:
                         parts.append(g_s)
@@ -884,8 +907,11 @@ class EIGRNBlock(nn.Module):
             # ---- long-term memory read (separate data-injection path) --- #
             P_mem_lt_s = None
             surprise_lt_s = None
+            W_lt_s = None
             if self.lterm is not None and self.use_memory:
-                _, _, P_mem_lt_s, surprise_lt_s = self.lterm.read_chunk(Q_s, mem_lt)
+                _, W_lt_s, P_mem_lt_s, surprise_lt_s = self.lterm.read_chunk(
+                    Q_s, mem_lt
+                )
             P_mem_for_gate = P_mem_s
             if self.coactivate and self.use_memory and P_mem_lt_s is not None:
                 pass  # LTM is added as a separate co-activation term below
@@ -1006,11 +1032,17 @@ class EIGRNBlock(nn.Module):
                     # only for temporal grounding; a no-op here but kept consistent).
                     self.memory.step_counter += 1
                 elif self.lterm is not None:
+                    extra_W = w_think_stm_sum if self.recon else None
+                    extra_scale = (
+                        self.recon_think / max(self.think_iters, 1)
+                        if extra_W is not None else 0.0
+                    )
                     (new_mem, persist_new, slot_surp_new, written,
                      slot_mask_new) = self.memory.update_chunk(
                         K_s, write_mask, W_s, surprise_s, mem,
                         persistence=persist, slot_surprise=slot_surp,
                         slot_mask=slot_mask,
+                        attn_extra=extra_W, attn_extra_scale=extra_scale,
                     )
                     T_thr = float(getattr(self.cfg, "lterm_persist_chunks", 4))
                     # Persistence-weighted consolidation priority:
@@ -1048,10 +1080,31 @@ class EIGRNBlock(nn.Module):
                     )
                     norm = 1.0 + 0.5 * max(T_thr - 1.0, 0.0)
                     wprom = (topv / norm).clamp(0.0, 1.0)
-                    mem_lt = self.lterm.promote(
-                        ck.detach(), cm.detach(), wprom.detach(),
-                        valid.detach(), mem_lt,
-                    )
+                    if self.recon:
+                        W_lt_all = W_lt_s
+                        if (w_think_lt_sum is not None and W_lt_all is not None):
+                            W_lt_all = (
+                                W_lt_all
+                                + (self.recon_think / max(self.think_iters, 1))
+                                * w_think_lt_sum
+                            )
+                        mem_lt = self.lterm.update_chunk(
+                            ck.detach(), cm.detach(), wprom.detach(),
+                            valid.detach(), mem_lt,
+                            W_read=(W_lt_all.detach() if W_lt_all is not None else None),
+                            K_in=K_s.detach(),
+                            mask_in=write_mask.detach(),
+                            surprise_read=(
+                                surprise_lt_s.detach()
+                                if surprise_lt_s is not None else None
+                            ),
+                            recon_eta=self.recon_eta_ltm,
+                        )
+                    else:
+                        mem_lt = self.lterm.promote(
+                            ck.detach(), cm.detach(), wprom.detach(),
+                            valid.detach(), mem_lt,
+                        )
                     n_prom = valid.sum()
                     promoted_total = (
                         n_prom if promoted_total is None
@@ -1063,7 +1116,15 @@ class EIGRNBlock(nn.Module):
                     slot_surp = slot_surp_new.detach()
                     slot_mask = slot_mask_new.detach()
                 else:
-                    mem = self.memory.update_chunk(K_s, write_mask, W_s, surprise_s, mem)
+                    extra_W = w_think_stm_sum if self.recon else None
+                    extra_scale = (
+                        self.recon_think / max(self.think_iters, 1)
+                        if extra_W is not None else 0.0
+                    )
+                    mem = self.memory.update_chunk(
+                        K_s, write_mask, W_s, surprise_s, mem,
+                        attn_extra=extra_W, attn_extra_scale=extra_scale,
+                    )
                     mem = mem.detach()
 
             H_parts.append(H_s)
