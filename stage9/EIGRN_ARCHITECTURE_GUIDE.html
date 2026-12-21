@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EIGRN Cognitive Architecture — Complete Guide</title>
+<style>
+  :root{
+    --bg:#0a101c; --panel:#111a2b; --panel2:#18243a; --line:#2b3d5c;
+    --text:#dce7f5; --muted:#8ea4c1; --accent:#4cc9f0; --accent2:#b388ff;
+    --green:#3ddc97; --amber:#ffb703; --red:#ff6b6b; --teal:#2ec4b6; --pink:#ff7ab6;
+    --code:#070d17;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.55}
+  .wrap{max-width:1500px;margin:0 auto;padding:24px 20px 90px}
+  h1{font-size:1.95rem;margin:0 0 6px;letter-spacing:.2px}
+  h1 small{display:block;font-size:.98rem;color:var(--muted);font-weight:400;margin-top:5px}
+  h2{font-size:1.28rem;margin:32px 0 10px;border-bottom:1px solid var(--line);padding-bottom:6px}
+  h3{font-size:1.05rem;margin:18px 0 8px;color:var(--accent)}
+  h3.g{color:var(--accent2)} h3.t{color:var(--amber)} h3.m{color:var(--teal)} h3.l{color:var(--pink)}
+  a{color:var(--accent)}
+  .bar{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+  .chip{background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:.8rem;color:var(--muted)}
+  .chip b{color:var(--text)}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:16px 0 6px;border-bottom:1px solid var(--line);padding-bottom:8px;position:sticky;top:0;background:var(--bg);z-index:20}
+  .tab{cursor:pointer;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font-size:.85rem;color:var(--muted)}
+  .tab:hover{border-color:var(--accent);color:var(--text)}
+  .tab.active{border-color:var(--accent);color:var(--text);background:var(--panel2)}
+  .view{display:none}.view.active{display:block}
+  .layout{display:grid;grid-template-columns:1fr 400px;gap:16px}
+  @media (max-width:1150px){.layout{grid-template-columns:1fr}}
+  #graphWrap{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:auto;min-height:1020px}
+  #graph{position:relative;width:1460px;height:1020px}
+  #edges{position:absolute;left:0;top:0;width:1460px;height:1020px;pointer-events:none}
+  .node{position:absolute;border:1.5px solid var(--line);border-radius:10px;background:var(--panel2);padding:6px 8px;cursor:pointer;user-select:none;transition:.12s;font-size:.78rem;line-height:1.2;overflow:hidden}
+  .node:hover{transform:translateY(-1px);border-color:var(--accent)}
+  .node.sel{border-color:var(--accent);box-shadow:0 0 0 2px rgba(76,201,240,.35)}
+  .node .t{font-weight:650;font-size:.8rem}
+  .node .s{color:var(--muted);font-size:.68rem;margin-top:2px}
+  .node.goal{border-color:#6b4ea8;background:#1e1833}
+  .node.think{border-color:#9a6a12;background:#241d10}
+  .node.stm{border-color:#1c7d76;background:#102321}
+  .node.ltm{border-color:#9c2f63;background:#251320}
+  .node.io{border-color:#2c7a5c;background:#10231c}
+  .node.loss{border-color:#96631a;background:#221b10}
+  .node.core{border-color:#2f4a6b}
+  .lane{position:absolute;border:1px dashed var(--line);border-radius:12px;pointer-events:none}
+  .lane .lt{position:absolute;font-size:.7rem;color:var(--muted);left:10px;top:-9px;background:var(--panel);padding:0 6px;border-radius:6px}
+  #side{position:sticky;top:58px;align-self:start}
+  #details{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:15px 17px;min-height:230px;max-height:74vh;overflow:auto}
+  #details h3{margin:0 0 5px}
+  #details p{margin:6px 0;font-size:.88rem}
+  #details .formula{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:9px;margin:9px 0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.78rem;white-space:pre-wrap;color:#cfe3ff}
+  #details pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:9px;margin:8px 0;overflow:auto;font-size:.75rem;color:#cfe3ff}
+  #details .kv{font-size:.8rem;color:var(--muted);margin-top:5px}
+  #details .kv b{color:var(--text)}
+  ul.list{list-style:none;margin:8px 0 0;padding:0;max-height:34vh;overflow:auto}
+  ul.list li{padding:4px 7px;border-radius:7px;cursor:pointer;font-size:.79rem;display:flex;justify-content:space-between;gap:8px}
+  ul.list li:hover{background:var(--panel2)}
+  ul.list li.sel{background:var(--panel2);border-left:3px solid var(--accent)}
+  ul.list li span.g{color:var(--muted);font-size:.67rem}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin:12px 0}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  @media(max-width:950px){.grid2,.grid3{grid-template-columns:1fr}}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .stat .v{font-size:1.5rem;font-weight:700;color:var(--accent)}
+  .stat .k{font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+  table{border-collapse:collapse;width:100%;font-size:.83rem}
+  th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:.72rem;text-transform:uppercase;letter-spacing:.04em}
+  td code,p code,li code{background:var(--code);border:1px solid var(--line);border-radius:5px;padding:1px 5px;font-size:.78rem}
+  pre.block{background:var(--code);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;font-size:.78rem;color:#cfe3ff;line-height:1.45}
+  .good{color:var(--green);font-weight:650}.warn{color:var(--amber);font-weight:650}.bad{color:var(--red);font-weight:650}
+  .muted{color:var(--muted)}
+  .pill{display:inline-block;padding:1px 7px;border-radius:999px;font-size:.7rem;border:1px solid var(--line);color:var(--muted)}
+  .stepgrid{display:grid;grid-template-columns:42px 1fr;gap:8px 12px;align-items:start}
+  .stepnum{width:32px;height:32px;border-radius:50%;background:var(--panel2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--accent)}
+  .tag{font-size:.69rem;border-radius:6px;padding:1px 6px;border:1px solid var(--line);color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>EIGRN Cognitive Architecture — Complete Guide
+  <small>From token embedding to episodic memory, long-term consolidation, the slow goal walker and the iterative think loop · m9_eigrn_cognitive · 91.28M total / 78.70M non-embed · strictly causal</small>
+</h1>
+
+<div class="bar">
+  <span class="chip">model <b>m9_eigrn_cognitive</b></span>
+  <span class="chip">params <b>91.28M</b> total / <b>78.70M</b> non-embed</span>
+  <span class="chip">layers <b>8 × EIGRNBlock</b> + <b>layer -1</b> input projection</span>
+  <span class="chip">STM <b>128 slots/layer</b> · LTM <b>512 slots/layer</b></span>
+  <span class="chip">goal <b>token lazy walker</b> (dim 256)</span>
+  <span class="chip">think loop <b>K = 2</b> · think_dim 128</span>
+  <span class="chip">causality <b class="good">VERIFIED</b></span>
+</div>
+
+<div class="tabs">
+  <div class="tab active" data-v="overview">1 · Overview &amp; Timeline</div>
+  <div class="tab" data-v="diagram">2 · Interactive Diagram</div>
+  <div class="tab" data-v="walk">3 · Dataflow Walkthrough</div>
+  <div class="tab" data-v="code">4 · Code Map</div>
+  <div class="tab" data-v="train">5 · Training &amp; Results</div>
+  <div class="tab" data-v="integrity">6 · Causality &amp; Findings</div>
+</div>
+
+<!-- ====================== OVERVIEW ====================== -->
+<div class="view active" id="v-overview">
+  <h2>What EIGRN is, in plain English</h2>
+  <div class="card">
+    <p><b>EIGRN</b> is a causal language model that replaces quadratic self-attention with three interacting pieces:</p>
+    <ul>
+      <li><b>A parallel-scanned gated recurrence</b> — instead of attention over all past tokens, a linear recurrence <code>H_t = A_t ⊙ H_{t-1} + (1−A_t) ⊙ Ũ_t</code> is evaluated over whole chunks in O(log C) parallel steps with an exact associative scan.</li>
+      <li><b>A circuit controller</b> — predicts which of G=64 feature blocks are "active" for each token (a hard binary mask via straight-through estimator), giving sparse gated computation.</li>
+      <li><b>An episodic memory bank</b> — a content-addressed key/mask store (128 slots per layer). Surprising tokens are written; the current query reads matching slots, and the retrieved routing mask co-activates with the token's own routing (graded co-activation).</li>
+    </ul>
+    <p>On top of that, the <b>cognitive extensions</b> (m5→m9) add:</p>
+    <ul>
+      <li><b>Human-like memory</b>: temporal timestamps + learned relative-time score, thresholded softmax read (θ=0.5), surprise-gated top-k write, graded co-activation with confidence gain, learnable gain bias.</li>
+      <li><b>GoalStack (slow stream)</b>: a deep parallel stack of per-layer slow goal states <code>g_{ℓ,t}</code> (dim 256) updated by a <b>per-token lazy affine walker</b> with a bounded update rate (≤0.1/token). Each layer adapts its goal vector into small, RMS-normalized, bounded biases <code>ΔQ_t</code> (memory query) and <code>ΔA_t</code> (forget-gate logits). A predictive aux head predicts the next chunk's mean final hidden state.</li>
+      <li><b>Layer −1 input projection</b> (m8): a goal-free pre-norm MLP that processes embeddings before the blocks; the first block becomes effectively the second layer and starts the goal injection. This was proposed to fix the static/dormant L0 adapter — and it did (L0 ΔA std 1.1 → 5.4, cross-sample g variation 32% → 97%).</li>
+      <li><b>Long-term memory</b> (m9): a second, larger, slowly-decaying bank per layer (512 slots). Short-term slots that survive a persistence threshold accumulate a surprise-weighted priority <code>surprise × (T − persistence)</code>; when persistence crosses T they are promoted to LTM. LTM is read with the same content-addressed query and injected as a soft graded co-activation channel.</li>
+      <li><b>Think loop</b> (m9): a causal per-token iterative loop (K=2) between the goal state, STM and LTM. A small GRU cell sees goal + retrieved STM/LTM masks + match surprises, updates a working "thought" state, and produces extra per-token Q/A biases applied before the block's recurrence.</li>
+    </ul>
+  </div>
+
+  <h2>Model timeline</h2>
+  <div class="card">
+  <table>
+    <tr><th>model</th><th>what it is</th><th>params (total / non-embed)</th><th>status / key result</th></tr>
+    <tr><td><b>m0</b> transformer</td><td>same-size attention baseline</td><td>~136M / ~135M</td><td>reference baseline</td></tr>
+    <tr><td><b>m1</b> mamba2</td><td>same-size SSM baseline</td><td>~140M / ~135M</td><td>reference baseline</td></tr>
+    <tr><td><b>m2</b> eigrn_full</td><td>EIGRN human-like memory, 135M</td><td>147.9M / 135.3M</td><td>early 10k baseline</td></tr>
+    <tr><td><b>m5</b> eigrn_human</td><td>EIGRN human-like memory, best variant v2_gb0</td><td>147.9M / 135.3M</td><td>causal 5k: val_bpb ~1.225</td></tr>
+    <tr><td><b>m6</b> eigrn_goal</td><td>m5 backbone + chunk-level GRU goal stack</td><td>86.9M / 74.4M</td><td class="bad">leaky (chunk pooling) — rejected from causal comparisons</td></tr>
+    <tr><td><b>m7</b> eigrn_walker</td><td>token-level lazy walker goal stack (causal)</td><td>85.4M / 72.8M</td><td>5k: val_bpb 1.2480 · causal</td></tr>
+    <tr><td><b>m8</b> eigrn_walker_proj</td><td>m7 + goal-free input projection layer −1</td><td>87.7M / 75.1M</td><td>5k: val_bpb 1.2437 · causal · L0 dynamic</td></tr>
+    <tr><td><b>m9</b> eigrn_cognitive</td><td>m8 + long-term memory + K=2 think loop</td><td>91.3M / 78.7M</td><td>this guide's subject · training in progress</td></tr>
+  </table>
+  </div>
+
+  <h2>Parameter breakdown (m9)</h2>
+  <div class="card">
+  <table>
+    <tr><th>component</th><th>params</th><th>notes</th></tr>
+    <tr><td>embedding (tied with output head)</td><td>12.583M</td><td>16384 × 768</td></tr>
+    <tr><td>8 × SwiGLU FFN</td><td>56.623M</td><td>12·D² per block</td></tr>
+    <tr><td>8 × block projections + norms</td><td>11.023M</td><td>W_u, W_a, W_q, W_k, W_c, W_beta, norms</td></tr>
+    <tr><td>8 × think loop (init, GRU cell, q, out biases)</td><td>3.559M</td><td>think_dim 128</td></tr>
+    <tr><td>layer −1 input projection</td><td>2.362M</td><td>RMSNorm → Linear 768→1536 → GELU → Linear 1536→768</td></tr>
+    <tr><td>GoalStack (8 layers: in_proj, rate_proj, adapter, pred…)</td><td>5.505M</td><td>in_proj 1.575M, rate_proj 1.575M, adapter 1.711M, pred 0.263M, rest tiny</td></tr>
+    <tr><td>STM / LTM banks</td><td>0 params</td><td>pure state: keys, masks, ages, timestamps (+ persistence, priority, slot mask/surprise)</td></tr>
+    <tr><td><b>total / non-embedding</b></td><td><b>91.28M / 78.70M</b></td><td>—</td></tr>
+  </table>
+  </div>
+</div>
+
+<!-- ====================== DIAGRAM ====================== -->
+<div class="view" id="v-diagram">
+  <h2>Interactive module graph — click any box</h2>
+  <p class="muted" style="font-size:.86rem">This is the per-token / per-chunk dataflow of one EIGRN layer plus the shared slow/controller/memory machinery. Use the list or click nodes.</p>
+  <div class="layout">
+    <div id="graphWrap">
+      <div id="graph">
+        <svg id="edges"></svg>
+        <div class="lane" style="left:22px;top:34px;width:292px;height:930px"><span class="lt">Input / Output</span></div>
+        <div class="lane" style="left:330px;top:34px;width:472px;height:930px"><span class="lt">Main stream — EIGRNBlock (×8)</span></div>
+        <div class="lane" style="left:820px;top:34px;width:620px;height:390px"><span class="lt">Slow goal stream + iterative think loop</span></div>
+        <div class="lane" style="left:330px;top:630px;width:1110px;height:334px"><span class="lt">Memory: short-term ↔ long-term consolidation</span></div>
+      </div>
+    </div>
+    <div id="side">
+      <div id="details">
+        <h3>Click a module</h3>
+        <p>Each box in the graph is a real component of <code>m9_eigrn_cognitive</code>. Click it to see its role, equations, tensor shapes, parameter count and the exact code location / core snippet.</p>
+        <p class="muted" style="font-size:.82rem">The model is strictly causal: logits at position t never depend on tokens &gt; t (verified by <code>benchmarks/check_causality.py</code>).</p>
+      </div>
+      <div style="margin-top:10px">
+        <div class="muted" style="font-size:.74rem;text-transform:uppercase;letter-spacing:.05em">All modules</div>
+        <ul class="list" id="mlist"></ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ====================== WALKTHROUGH ====================== -->
+<div class="view" id="v-walk">
+  <h2>Dataflow from the beginning (single token / chunk)</h2>
+  <div class="card">
+  <div class="stepgrid">
+    <div class="stepnum">0</div><div><b>Token ids → embedding + goal-free layer −1.</b><br>
+      <code>x_t = InputProjection(Embed[token_t])</code>. The embedding table is tied with the output head. Layer −1 is a pre-norm residual MLP (768→1536→768) with <b>no goal bias</b>; it gives the first goal layer a learned nonlinear feature space instead of raw embeddings.</div>
+    <div class="stepnum">1</div><div><b>For each of 8 EIGRN blocks ℓ = 0…7:</b> pre-norm <code>z = RMSNorm(x)</code> then parallel projections over all T tokens: candidate <code>U</code>, forget-gate logits <code>A_logits</code>, memory query <code>Q = rms_norm(W_q z)</code>, key input <code>K_in = rms_norm(W_k z)</code>, token routing <code>P_tok = σ(W_c z)</code>, fusion weight <code>β = σ(W_β z)</code>.</div>
+    <div class="stepnum">2</div><div><b>Slow goal walker (per token, causal, depth-chained):</b><br>
+      per layer ℓ: <code>u_{ℓ,t} = W_in,ℓ x_{ℓ,t} + g_{ℓ−1,t}</code> (or <code>g_init</code> for ℓ=0); <code>r_{ℓ,t} = 0.1·σ(W_r,ℓ x_{ℓ,t} + b_{r,ℓ})</code>; <code>g_{ℓ,t} = (1−r)g_{ℓ,t−1} + r·u_{ℓ,t}</code>. Exact associative scan over T; state <code>g_{ℓ,last}</code> carried in <code>LayerState.g</code> across calls. Goal adapters (zero-init, RMS-normalized, learnable q_scale/a_scale) output <code>ΔQ_t</code> (64-d) and <code>ΔA_t</code> (768-d), added per token to <code>Q_t</code> and <code>A_logits_t</code>.</div>
+    <div class="stepnum">3</div><div><b>Iterative think loop (K = 2, per token, causal):</b><br>
+      <code>z_0 = tanh(think_init([x_t, g_t]))</code> (128-d). For k=1..K: query <code>q_k = rms_norm(think_q(z_{k−1}))</code>; read <b>STM</b> (snapshot before this chunk) and <b>LTM</b> (snapshot before this chunk) with <code>q_k</code> → routing masks <code>P_stm, P_ltm</code> and surprises; <code>z_k = GRUCell([P_stm, P_ltm, surp_stm, surp_ltm, g_t], z_{k−1})</code>. After K iterations, zero-init output heads produce <code>ΔQ_think_t, ΔA_think_t</code> added to Q and A logits. The loop only sees pre-chunk memory + causal per-token state, so it is leak-free.</div>
+    <div class="stepnum">4</div><div><b>Short-term episodic read (STM bank, 128 slots/layer):</b><br>
+      logits <code>q·Kᵀ/√d_k − λ_age·age + tanh(φ(log1p(dt)))·4</code>; thresholded softmax keeps all slots with score ≥ 0.5 (else none/all-safe); weights → <code>P_mem = W@masks</code>, <code>surprise = 1 − max softmax</code>.</div>
+    <div class="stepnum">5</div><div><b>Gate fusion, routing controller &amp; co-activation:</b><br>
+      blended probability <code>P_s = β P_tok + (1−β) P_mem</code>; hard STE mask <code>m_eff = 1[P_s &gt; 0.5]</code>. Under coactivate: <code>Ũ = U·m_tok + gain·U·m_mem [+ gain_lt·U·m_lt]</code>, where <code>gain = clamp((1−surprise)+gain_bias, 0, 1)</code> and the LTM term uses soft graded masks with <code>gain_lt = σ(lterm_gain)·(1−surprise_lt)</code>.</div>
+    <div class="stepnum">6</div><div><b>Chunk-parallel recurrence:</b><br>
+      <code>A_t = σ(A_logits_t + ΔA_goal_t + ΔA_think_t)</code>; <code>b_t = (1−A_t) ⊙ Ũ_t</code>; <code>H = parallel_scan(A, b, h)</code> (Triton fused_scan or exact PyTorch Hillis-Steele), carry <code>h ← H[:,-1]</code>; residual + SwiGLU FFN: <code>y = x + H; y = y + w_down(silu(w_gate(norm2(y)))·w_up(norm2(y)))</code>.</div>
+    <div class="stepnum">7</div><div><b>Short-term write + persistence tracking (once per chunk):</b><br>
+      decay masks by γ^C (γ=0.95), ages += C, reinforce hit slots with confidence, insert up to top-k=3 most-surprising tokens above surprise 0.3 into LRU slots (eviction by write timestamp when tracking LTM so new/surviving slots are protected). For every slot: if overwritten <code>p=1, slot_surp=write_surprise, slot_mask=write_mask</code>; if resident and not overwritten <code>p←p+1</code>; if inactive keep 0. Store the <b>stored mask</b> separately from the decaying bank mask.</div>
+    <div class="stepnum">8</div><div><b>Long-term consolidation (promotion):</b><br>
+      while a slot survives, accumulate <code>priority += surprise × max(0, T−p)/T</code> (T = <code>lterm_persist_chunks</code> = 2 chunks). When <code>p</code> crosses T (and priority &gt; 0), the top-k (≤2) crossing slots per chunk are promoted: key and stored mask are merged into the <b>LTM bank</b> (512 slots/layer, decay 0.99/chunk) — merging into the most similar LTM slot if similarity &gt; threshold, else overwriting the LRU (oldest) LTM slot; write weight from normalized priority.</div>
+    <div class="stepnum">9</div><div><b>Output:</b> final RMSNorm → tied embedding head <code>logits = F.linear(norm(x), embed.weight)</code> → cross-entropy loss. Aux loss: top goal layer predicts next chunk's mean final hidden (stop-grad target) with MSE × 0.05; a weak sparsity/key-align term exists but is scaled to 0 in m8/m9.</div>
+    <div class="stepnum">10</div><div><b>Resume state carried across calls (prefill → step):</b> per layer <code>LayerState(h, mem[STM], g[goal], mem_lt[LTM], persist, prio, slot_surp, slot_mask)</code> — all stored detached so decoding is constant-memory and autograd never threads through unbounded history.</div>
+  </div>
+  </div>
+</div>
+
+<!-- ====================== CODE MAP ====================== -->
+<div class="view" id="v-code">
+  <h2>Code map</h2>
+  <div class="card">
+  <table>
+    <tr><th>file / class</th><th>role</th></tr>
+    <tr><td><code>stage9/src/stage9/models/eigrn.py</code><br><code>EIGRNConfig</code></td><td>All config flags: model width, human memory flags, GoalStack flags (goal_stack, goal_mode, goal_max_rate, adapters, input_projection), LTM flags (lterm, lterm_slots, lterm_decay, lterm_persist_chunks, …), think loop flags (think_iters, think_dim).</td></tr>
+    <tr><td><code>eigrn.py :: InputProjection</code></td><td>Layer −1: pre-RMSNorm → Linear(D, 2D) → GELU → Linear(2D, D) + residual; goal-free.</td></tr>
+    <tr><td><code>eigrn.py :: GoalStack</code></td><td>Deep slow goal stream. <code>forward()</code> = chunk GRU mode (legacy, non-causal chunk pooling!), <code>forward_token()</code> = per-token lazy affine walker + exact scan + RMS-normalized zero-init adapters (ΔQ, ΔA) + learned q_scale/a_scale + predictive head.</td></tr>
+    <tr><td><code>eigrn.py :: EIGRNBlock</code></td><td>One layer: projections → think loop → STM/LTM reads → gate/coactivate → scan → STM tracked write + LTM promotion → FFN. Handles lterm state and think modules.</td></tr>
+    <tr><td><code>eigrn.py :: EIGRN</code></td><td>Embedding → layer −1 → 8 blocks → norm → tied head. <code>init_states</code>, <code>_core_forward</code>, <code>forward_train</code>, <code>prefill</code>, <code>step</code>, <code>get_sparsity</code>, state-dict compatibility shim.</td></tr>
+    <tr><td><code>layers/episodic_memory.py</code></td><td>STM <code>EpisodicMemoryBank</code>: temporal φ(dt), thresholded read, top-k surprise write, coactivation; <code>update_chunk</code> now supports optional persistence / slot_surprise / slot_mask tracking (returns 5-tuple when tracking). <code>CircuitController</code> STE hard threshold. <code>MemoryState</code>.</td></tr>
+    <tr><td><code>layers/long_term_memory.py</code></td><td><code>LongTermMemoryBank</code>: 512-slot bank, slow decay, threshold read (zero if none pass), <code>promote()</code> merge-or-LRU write.</td></tr>
+    <tr><td><code>ops/associative_scan.py</code>, <code>ops/fused_scan.py</code></td><td>Exact parallel prefix scan for <code>H_t = A_t H_{t−1} + b_t</code>; used by main recurrence and the lazy goal walker.</td></tr>
+    <tr><td><code>eigrn/benchmarks/run_all_evals.py</code></td><td>Unified training/benchmark runner; <code>CFGS</code>, <code>build_model</code>, <code>MICRO_BATCH</code>, <code>--cfg-override</code>, Stage 1 gate → Stage 2 train → Stage 3 benchmarks (MQAR, varbind, needle, decode, generation) → Stage 4 report.</td></tr>
+    <tr><td><code>benchmarks/harness_core.py</code></td><td>Train loop (AdamW 3e-4 cosine to 0.1×, warmup 2M tokens, wd 0.01, grad clip 1.0, bf16 autocast), <code>lr_total_steps</code>, param gate, bpb eval, checkpoint/resume.</td></tr>
+    <tr><td><code>benchmarks/probe_m7_variant.py</code></td><td>1k-step probe harness for walker variants; <code>--save-model</code> for diagnostics.</td></tr>
+    <tr><td><code>benchmarks/diag_goal.py</code></td><td>Per-layer goal dynamics diagnostics: g variation, ΔQ/ΔA mean/std, A-gate saturation, learned rates/lifetimes, goal-aux MSE vs baselines.</td></tr>
+    <tr><td><code>benchmarks/check_causality.py</code></td><td>Flips token at position p and verifies all logits at positions &lt; p are bit-identical (strict causality test).</td></tr>
+  </table>
+  </div>
+
+  <h2>Core snippets</h2>
+  <div class="card">
+    <h3 class="g">1 · Layer −1 input projection</h3>
+<pre class="block">class InputProjection(nn.Module):
+    def __init__(self, d_model, mult=2, eps=1e-6):
+        super().__init__()
+        self.norm = RMSNorm(d_model, eps=eps)
+        self.fc1 = nn.Linear(d_model, d_model * mult)
+        self.fc2 = nn.Linear(d_model * mult, d_model)
+    def forward(self, x):
+        return x + self.fc2(F.gelu(self.fc1(self.norm(x))))</pre>
+    <h3 class="g">2 · Token-level lazy goal walker</h3>
+<pre class="block">u = self.in_proj[layer_idx](x_tokens)          # (B,T,G)
+u = u + g_prev if g_prev is not None else u + self.g_init
+r = self.max_rate * torch.sigmoid(
+        self.rate_proj[layer_idx](x_tokens)
+        + self.rate_bias[layer_idx].view(1,1,-1))   # (B,T,G), in (0, 0.1)
+g_out = scan_fn(1.0 - r, r * u, g_state)           # (B,T,G)
+h = g_out[:, -1]
+aq, aa = split(self.adapter[layer_idx](g_out))
+bq = aq * rsqrt(aq.pow(2).mean(-1, keepdim=True) + 1e-6) * self.q_scale[layer_idx]
+ba = aa * rsqrt(aa.pow(2).mean(-1, keepdim=True) + 1e-6) * self.a_scale[layer_idx]</pre>
+    <h3 class="t">3 · Think loop (K=2, causal per token)</h3>
+<pre class="block">zt = tanh(self.think_init(cat([x_s, g_s], -1))).reshape(B*Cs, Td)
+for k in range(self.think_iters):
+    qk = rms_norm(self.think_q(zt)).reshape(B, Cs, d_k)
+    logits_k = self.memory._read_raw(qk, mem)      # pre-chunk STM snapshot
+    Wk = self.memory.top_r_weights(logits_k)
+    Pk = einsum("bcn,bng->bcg", Wk, mem.masks)
+    surpk = self.memory.surprise(logits_k).unsqueeze(-1)
+    if lterm:
+        _, _, Plt, surplt = self.lterm.read_chunk(qk, mem_lt)
+    zt = self.think_cell(cat([Pk, surpk, Plt, surplt..., g_s], -1).reshape(B*Cs,-1), zt)
+Q_s += self.think_bq(zt); A_logit_s += self.think_ba(zt)</pre>
+    <h3 class="m">4 · Persistence, priority and promotion</h3>
+<pre class="block"># STM update_chunk (tracking path):
+written = slot overwritten by a new top-k surprise insert this chunk
+new_persist = where(written, 1,
+                    where(old_active, persistence + 1, 0))
+new_slot_surp = where(written, write_surprise,
+                      where(old_active, slot_surprise, 0))
+new_slot_mask = where(written, write_mask,
+                      where(old_active, slot_mask, 0))
+
+# block consolidation:
+surv  = (~written) & (persist > 0)
+w_age = clamp(T - persist, min=0) / T
+contrib = where(surv, slot_surp_new * w_age, 0)
+prio_new = where(written, slot_surp_new, prio + contrib)
+crossing = (persist_new >= T) & (persist < T) & (prio_new > 0)
+topv, topi = topk(where(crossing, prio_new, 0), k=promote_topk)
+mem_lt = lterm.promote(keys[topi], slot_mask[topi], weights=topv/norm, valid=topv>0, mem_lt)</pre>
+    <h3 class="l">5 · Long-term bank read &amp; soft injection</h3>
+<pre class="block"># LongTermMemoryBank.read_chunk(q, state)
+logits = einsum("bcd,bnd->bcn", q, keys) / sqrt(d_k)      # + lambda_age
+W = thresholded_softmax(logits, thr=0.5)                  # 0 if none pass
+P_ltm = einsum("bcn,bng->bcg", W, masks)
+surprise_ltm = 1 - exp(max(logits) - logsumexp(logits))
+
+# block co-activation:
+U_tilde = U*m_tok + gain_stm*(U*m_stm) + gain_lt*(U*m_ltm)
+gain_lt  = sigmoid(lterm_gain) * (1 - surprise_ltm)
+m_ltm    = repeat_interleave(P_ltm, D // G)               # soft graded mask</pre>
+  </div>
+</div>
+
+<!-- ====================== TRAINING & RESULTS ====================== -->
+<div class="view" id="v-train">
+  <h2>Training setup (m9)</h2>
+  <div class="grid3">
+    <div class="stat"><div class="k">optimizer</div><div class="v" style="font-size:1.05rem">AdamW · lr 3e-4</div><div class="muted" style="font-size:.78rem">cosine → 0.1× · warmup ~2M tok · wd 0.01 · grad clip 1.0</div></div>
+    <div class="stat"><div class="k">batch / tokens</div><div class="v" style="font-size:1.05rem">61,440 tok/step</div><div class="muted" style="font-size:.78rem">block 1024 · chunk 256 · micro 10 × accum 6 · bf16 autocast</div></div>
+    <div class="stat"><div class="k">speed / VRAM</div><div class="v" style="font-size:1.05rem">~24.7k tok/s</div><div class="muted" style="font-size:.78rem">peak ~12.6 GB allocated (micro 12 OOMs; micro 10 fits)</div></div>
+  </div>
+  <div class="card">
+    <p><b>Objective:</b> <code>L = CE(logits, next token) + 1.0 × aux</code>, where <code>aux["goal"] = 0.05 × MSE(pred(g_top pooled per chunk), sg(next chunk mean final hidden))</code>; <code>lambda_sparse = lambda_aux = 0</code> in m8/m9.</p>
+    <p><b>Causality &amp; train/decode:</b> token-level walker and think loop update per token (no chunk pooling); memory banks read only the pre-chunk snapshot and write at chunk end; all carried states are detached.</p>
+    <p><b>m9 training status:</b> <span id="m9status" class="warn">running — final results filled after training</span></p>
+  </div>
+
+  <h2>Results so far (causal models)</h2>
+  <div class="card">
+  <table>
+    <tr><th>metric</th><th>m5 v2_gb0 (135M non-embed)</th><th>m7 walker (72.8M)</th><th>m8 walker+layer−1 (75.1M)</th><th>m9 cognitive (78.7M)</th></tr>
+    <tr><td>val_bpb (32-window)</td><td>~1.2249</td><td>1.2480</td><td><b>1.2437</b></td><td id="m9row-bpb">…</td></tr>
+    <tr><td>bench val ppl / bpb</td><td>—</td><td>42.5 / 1.2311</td><td><b>41.9 / 1.2259</b></td><td id="m9row-ppl">…</td></tr>
+    <tr><td>MQAR @256 / 1024 / 8192</td><td>—</td><td>33.0 / 35.7 / 27.1%</td><td>31.6 / 31.8 / 26.8%</td><td id="m9row-mqar">…</td></tr>
+    <tr><td>varbind / needle</td><td>—</td><td>0.0% / 7.1%</td><td>0.0% / 0.1%</td><td id="m9row-vn">…</td></tr>
+    <tr><td>decode tok/s @8k / 32k</td><td>—</td><td>1.08 / 0.058</td><td>32.5 / 12.8</td><td id="m9row-dec">…</td></tr>
+    <tr><td>L0 ΔA mean / std @5k</td><td>—</td><td>32.2 / 1.1 (static)</td><td><b>28.5 / 5.4</b></td><td id="m9row-l0">…</td></tr>
+  </table>
+  <p class="muted" style="font-size:.78rem">m6 (chunk-level goal stack) is excluded from causal comparisons: its chunk-pooled goal bias leaks future tokens within the same chunk (see tab 6).</p>
+  </div>
+
+  <h2>Probes that were tested (1k steps, 5k LR schedule)</h2>
+  <div class="card">
+  <table>
+    <tr><th>variant</th><th>change</th><th>final 32w val_bpb</th></tr>
+    <tr><td>control_5k</td><td>m7 baseline</td><td><b>1.4345</b></td></tr>
+    <tr><td>fast</td><td>goal_max_rate 0.3</td><td>1.4377</td></tr>
+    <tr><td>tokadapter</td><td>direct x→adapter path (dim 64)</td><td>1.4350</td></tr>
+    <tr><td>aux_strong</td><td>goal_aux_weight 0.5</td><td>1.4356</td></tr>
+    <tr><td>inject_chunk</td><td>chunk-pooled adapter bias</td><td class="bad">1.3841 — LEAKY, rejected</td></tr>
+    <tr><td>slow03 / noaux / mlp / init_dyn</td><td>old 1k LR schedule (not comparable in absolute value)</td><td>1.4827 / 1.4845 / 1.4856 / 1.5042</td></tr>
+  </table>
+  </div>
+</div>
+
+<!-- ====================== INTEGRITY ====================== -->
+<div class="view" id="v-integrity">
+  <h2>Causality, findings and integrity</h2>
+  <div class="card">
+    <h3>Why causality matters and what we found</h3>
+    <p>A causal language model must not let logits at position t depend on tokens after t. We test by flipping token at position 10 and checking that all logits at positions &lt; 10 are unchanged (<code>benchmarks/check_causality.py</code>):</p>
+    <table>
+      <tr><th>architecture</th><th>max logit diff at positions &lt; 10</th><th>verdict</th></tr>
+      <tr><td>m7 token lazy walker (goal_inject=token)</td><td>0.0</td><td class="good">CAUSAL</td></tr>
+      <tr><td>m8 walker + layer −1 input projection</td><td>0.0</td><td class="good">CAUSAL</td></tr>
+      <tr><td>m9 cognitive (LTM + think loop)</td><td>0.0</td><td class="good">CAUSAL</td></tr>
+      <tr><td>m6 chunk goal stack / goal_inject=chunk</td><td>1.14 / 2.04</td><td class="bad">LEAKY — rejected</td></tr>
+    </table>
+    <p style="margin-top:8px">Cause: pooling the current chunk's activations (or walker states) over 256 tokens and applying the resulting bias to all tokens in that chunk lets early tokens see later tokens in the same chunk. The fix: per-token lazy walker + per-token think loop using only pre-chunk memory snapshots and causal per-token states.</p>
+  </div>
+  <div class="card">
+    <h3>Key experimental findings</h3>
+    <ul>
+      <li><b>Adapter collapse &amp; fix</b>: unbounded goal→A bias grew to ΔA RMS 60–150, saturating 47–50% of forget-gate channels (A&gt;0.9). RMS-normalizing each adapter half and learning per-layer scales bounded it (~1.1–1.5 RMS); adaptive dynamics recovered.</li>
+      <li><b>Chunk-mode goal was leaky</b>, which explained much of its apparent early advantage over the causal token walker; all causal comparisons use m5/m7/m8/m9 only.</li>
+      <li><b>Layer −1 input projection</b> (m8) fixed the dormant L0 adapter: L0 ΔA std 1.1 → 5.4, ΔQ std 0.17 → 1.20, cross-sample g variation 32% → 97%, while improving val_bpb 1.2480 → 1.2437 and staying causal.</li>
+      <li><b>LTM promotion design</b>: persistence counts chunks a slot survives; its content (key, mask, write surprise) is stored separately from the rapidly-decaying STM mask, so promoted masks are meaningful. LRU eviction uses write timestamps when tracking persistence to avoid tie-eviction of surviving slots.</li>
+      <li><b>Think loop</b>: iterates goal ↔ STM/LTM reads before applying Q/A biases, using pre-chunk snapshots and per-token causal state. K=2, think_dim=128, weight-tied across iterations.</li>
+    </ul>
+  </div>
+</div>
+
+</div>
+
+<script>
+const MODULES = {
+  embed: {name:"Embedding (tied head)", sub:"16384 → 768 · 12.58M", group:"io", x:50, y:64, w:230, h:56,
+    desc:"Token embedding table; output head is tied to it. Embeddings are initialized with std = d_model^-0.5 so untrained logits stay bounded.",
+    formula:"x = Embed[input_ids]        # (B,T,768)\nlogits = F.linear(norm(x), Embed.weight)   # tied head",
+    params:"12.583M", code:"stage9/models/eigrn.py: EIGRN.__init__, _core_forward",
+    snippet:"self.embed = nn.Embedding(cfg.vocab_size, cfg.d_model)\nnn.init.normal_(self.embed.weight, std=cfg.d_model ** -0.5)"},
+  inputproj: {name:"Layer −1: InputProjection (goal-free)", sub:"RMSNorm → 768→1536 → GELU → 768 + residual · 2.36M", group:"io", x:50, y:150, w:230, h:66,
+    desc:"Goal-free input projection inserted before the EIGRN blocks. No goal bias touches it. Gives the first EIGRN block (and its goal adapter) a learned nonlinear feature space instead of raw embeddings; fixed the dormant L0 adapter.",
+    formula:"y = x + W2 GELU(W1 RMSNorm(x))\nx: (B,T,768) → hid 1536 → 768",
+    params:"2.362M", code:"stage9/models/eigrn.py: class InputProjection, EIGRN.input_proj",
+    snippet:"self.norm = RMSNorm(d_model)\nself.fc1 = nn.Linear(d_model, d_model*mult)\nself.fc2 = nn.Linear(d_model*mult, d_model)\ndef forward(x): return x + self.fc2(F.gelu(self.fc1(self.norm(x))))"},
+  proj: {name:"Block projections", sub:"U, A_logits, Q, K, P_tok, β · 11.02M across 8", group:"core", x:344, y:148, w:440, h:60,
+    desc:"Per-token linear projections computed over the whole sequence: candidate U, forget-gate logits A_logits, memory query Q = rms_norm(W_q z), key input K_in = rms_norm(W_k z), token routing P_tok = sigmoid(W_c z), fusion weight beta = sigmoid(W_beta z). Goal and think biases are added to Q and A_logits per token.",
+    formula:"z = RMSNorm(x)\nU = W_u z ; A_logits = W_a z\nQ = rms_norm(W_q z) ; K_in = rms_norm(W_k z)\nP_tok = sigmoid(W_c z) ; β = sigmoid(W_β z)",
+    params:"~1.38M / block", code:"stage9/models/eigrn.py: EIGRNBlock.__init__/forward",
+    snippet:"z = self.norm1(x)\nU = self.W_u(z); A_logits = self.W_a(z)\nQ = _rms_norm(self.W_q(z)); K_in = _rms_norm(self.W_k(z))\nP_tok = torch.sigmoid(self.W_c(z)); beta = torch.sigmoid(self.W_beta(z))"},
+  goalwalker: {name:"GoalStack: token lazy walker", sub:"depth 8 · g dim 256 · in_proj + rate gate + exact scan · 3.15M", group:"goal", x:840, y:70, w:270, h:70,
+    desc:"Deep slow goal stream parallel to the blocks. Each layer has an input projection (x → 256), a per-token update-rate gate r_t <= 0.1 (per-channel learned lifetimes ~15–200 tokens), and a lazy affine recurrence g_t = (1-r)g_{t-1} + r·u_t evaluated with the exact associative scan. Depth chained: layer l gets layer l-1's per-token state. Causal; state carried in LayerState.g.",
+    formula:"u_{l,t} = W_in,l x_{l,t} + g_{l-1,t} (or g_init)\nr_{l,t} = 0.1 · σ(W_r,l x_{l,t} + b_{r,l})\ng_{l,t} = (1-r)g_{l,t-1} + r·u_{l,t}\ng_out = scan(1-r, r·u, g_state)",
+    params:"in_proj 1.575M + rate_proj 1.575M + tiny biases", code:"stage9/models/eigrn.py: GoalStack.forward_token",
+    snippet:"u = self.in_proj[layer_idx](x_tokens)\nu = u + g_prev if g_prev is not None else u + self.g_init\nr = self.max_rate * torch.sigmoid(self.rate_proj[layer_idx](x_tokens) + self.rate_bias[layer_idx])\ng_out = scan_fn(1.0 - r, r * u, g_state); h = g_out[:, -1]"},
+  goaladapter: {name:"Goal adapters (RMS-normalized, bounded)", sub:"ΔQ (64) + ΔA (768) × 8 · 1.71M + scales", group:"goal", x:1130, y:70, w:250, h:70,
+    desc:"Shallow per-layer zero-init linear adapters mapping goal state g to additive biases for the main block: ΔQ added to the memory query (goal-conditioned retrieval) and ΔA added to forget-gate logits before sigmoid (goal-conditioned recurrence). Both halves are RMS-normalized per token and multiplied by learnable per-layer q_scale/a_scale (init 1.0) so the bias magnitude is bounded at Q/A's natural scale and cannot saturate the forget gate.",
+    formula:"[ΔQ_raw, ΔA_raw] = W_ad,l · g_{l,t}\nΔQ = q_scale_l · rms_norm(ΔQ_raw)\nΔA = a_scale_l · rms_norm(ΔA_raw)\nQ_t += ΔQ ; A_logits_t += ΔA",
+    params:"adapter 1.711M + 16 scales", code:"stage9/models/eigrn.py: GoalStack.__init__ / forward_token",
+    snippet:"ad = self.adapter[layer_idx](g_out)\naq, aa = ad[..., :self.d_k], ad[..., self.d_k:]\nbq = aq * torch.rsqrt(aq.pow(2).mean(-1, keepdim=True) + 1e-6) * self.q_scale[layer_idx]\nba = aa * torch.rsqrt(aa.pow(2).mean(-1, keepdim=True) + 1e-6) * self.a_scale[layer_idx]"},
+  thinkloop: {name:"Iterative think loop (K = 2)", sub:"per token, causal · goal ↔ STM ↔ LTM · 3.56M", group:"think", x:840, y:180, w:540, h:96,
+    desc:"A small causal per-token iterative loop before applying the block's Q/A biases. Initialized from x_t and the per-token goal g_t; each iteration queries the pre-chunk STM and LTM snapshots, reads routing masks + surprises, and updates a 128-d working thought state with a GRUCell. After K=2 iterations two zero-init linear heads emit extra ΔQ_t and ΔA_t biases. Uses only pre-chunk memory snapshots and per-token causal state, so it is leak-free.",
+    formula:"z_0 = tanh(think_init([x_t, g_t]))\nrepeat K=2:\n  q_k = rms_norm(think_q(z_{k-1}))\n  P_stm, surp_stm = STM.read(q_k)\n  P_ltm, surp_ltm = LTM.read(q_k)\n  z_k = GRUCell([P_stm,P_ltm,surp_stm,surp_ltm,g_t], z_{k-1})\nQ_t += think_bq(z_K) ; A_logits_t += think_ba(z_K)",
+    params:"3.559M (8 × ~445k)", code:"stage9/models/eigrn.py: EIGRNBlock.__init__, forward (think_iters>0)",
+    snippet:"zt = torch.tanh(self.think_init(init_in)).reshape(B*Cs, Td)\nfor _ in range(self.think_iters):\n    qk = _rms_norm(self.think_q(zt)).reshape(B, Cs, d_k)\n    logits_k = self.memory._read_raw(qk, mem)\n    Wk = self.memory.top_r_weights(logits_k)\n    Pk = torch.einsum('bcn,bng->bcg', Wk, mem.masks)\n    zt = self.think_cell(torch.cat(parts, -1).reshape(B*Cs, -1), zt)\nQ_s = Q_s + self.think_bq(zt.reshape(B,Cs,Td))\nA_logit_s = A_logit_s + self.think_ba(zt.reshape(B,Cs,Td))"},
+  stmread: {name:"STM Episodic bank read", sub:"128 slots/layer · thresholded softmax θ=0.5 · temporal φ", group:"stm", x:344, y:246, w:230, h:76,
+    desc:"Content-addressed read from the short-term bank using the per-token query Q. Logits = q·K^T/√d_k − λ_age·age + tanh(φ(log1p(dt)))·4 (temporal timestamps). Thresholded softmax keeps all slots scoring ≥ 0.5; weights W give retrieved mask P_mem = W@masks and surprise = 1 − max softmax. Snapshot from before this chunk.",
+    formula:"logits = Q·K^T/√64 − 1e-3·age + temporal(dt)\nW = thresholded_softmax(logits, θ=0.5)\nP_mem = W @ masks ; surprise = 1 − max softmax",
+    params:"0 (temporal φ: 48 params/layer)", code:"stage9/layers/episodic_memory.py: EpisodicMemoryBank._read_raw, read_chunk, surprise",
+    snippet:"logits = self.memory._read_raw(Q_s, mem)\nW_s, P_mem_s = self.memory.read_chunk(Q_s, mem)\nsurprise_s = self.memory.surprise(logits_s)"},
+  ltmbank: {name:"LongTermMemoryBank", sub:"512 slots/layer · decay 0.99/chunk · merge-or-LRU promote", group:"ltm", x:840, y:700, w:540, h:86,
+    desc:"Second, larger, slowly-decaying content-addressed memory per layer. Same key/mask/read mechanics as STM but read threshold returns zero when no slot passes, and writes happen only by consolidation promotions. Promoted entries merge into the most similar LTM slot when similarity exceeds threshold, otherwise overwrite the oldest (LRU) LTM slot with weight from normalized priority. Its read masks are injected as a soft graded co-activation channel into the block output (not a hard STE gate).",
+    formula:"read: logits = q·K^T/√d_k ; W = thresholded_softmax(logits, 0.5) (0 if none)\n      P_ltm = W @ masks ; surprise_ltm = 1 − max softmax\npromote: sims = ck·K^T/√d_k\n  target = argmax(sims) if max(sims) > merge_thr else argmax(age)\n  merge: K_t ← rms_norm(K_t + w·ck) ; M_t ← clamp(M_t + w·cm,0,1)\n  new  : K_t ← rms_norm(ck) ; M_t ← clamp(w·cm,0,1)\n  decay masks by 0.99 per chunk, ages += 1",
+    params:"0 (state only; 512×64 keys + 512×64 masks per layer)", code:"stage9/layers/long_term_memory.py: LongTermMemoryBank",
+    snippet:"def promote(self, cand_keys, cand_masks, weights, valid, state):\n    keys = state.keys; masks = state.masks * self.decay_per_chunk; ages = state.ages + 1\n    for j in range(K):\n        sims = einsum('bd,bnd->bn', ck, keys) / sqrt(self.d_k)\n        best = sims.argmax(1); oldest = ages.argmax(1)\n        use_merge = sims.gather(1,best[:,None]) > self.merge_threshold\n        target = where(use_merge, best, oldest)\n        ...\n    return MemoryState(keys=keys.detach(), masks=masks.detach(), ages=ages.detach(), timestamps=None)"},
+  coact: {name:"Gate fusion, controller & co-activation", sub:"STE hard masks τ=0.5 · gain(conf) · + LTM soft term", group:"core", x:344, y:348, w:440, h:82,
+    desc:"Blends token routing P_tok and retrieved memory mask P_mem via beta, binarizes with a straight-through hard threshold τ=0.5, and under coactivate forms U_tilde = U·m_tok + gain·U·m_mem + gain_lt·U·m_lt. The short-term gain = clamp((1−surprise)+gain_bias,0,1); the LTM term is soft graded with gain_lt = sigmoid(lterm_gain)·(1−surprise_lt).",
+    formula:"P_s = β·P_tok + (1−β)·P_mem\ngain_stm = clamp((1−surprise_stm)+gain_bias, 0, 1)\ngain_lt  = sigmoid(lterm_gain)·(1−surprise_lt)\nU_tilde = U·m_tok + gain_stm·U·m_stm + gain_lt·U·m_ltm",
+    params:"controller 0 · gain_bias 1/block · lterm_gain 1/block", code:"stage9/models/eigrn.py: EIGRNBlock.forward; layers/episodic_memory.py: CircuitController",
+    snippet:"P_s = beta_s * Pt_s + (1.0 - beta_s) * P_mem_s\nm_eff_s, m_tilde_s = self.controller(P_s)\n_, m_tok_exp = self.controller(Pt_s); _, m_mem_exp = self.controller(P_mem_s)\nU_tilde_s = U_current + gain * U_memory\nm_lt_exp = P_mem_lt_s.repeat_interleave(self.d_model // G, dim=-1)\nU_tilde_s = U_tilde_s + gain_lt * (U_s * m_lt_exp)"},
+  scan: {name:"Chunk-parallel recurrence scan", sub:"H_t = A_t H_{t−1} + b_t · exact associative scan", group:"core", x:344, y:450, w:440, h:64,
+    desc:"Gated linear recurrence over each chunk evaluated in O(log C) exact parallel prefix rounds (Triton fused_scan kernel on CUDA, exact PyTorch Hillis-Steele fallback). h is carried from chunk to chunk. Used identically by the goal lazy walker.",
+    formula:"A_t = σ(A_logits_t + ΔA_goal_t + ΔA_think_t)\nb_t = (1 − A_t) ⊙ U_tilde_t\nH = parallel_scan(A, b, h)   # per chunk\nh_next = H[:, -1]",
+    params:"—", code:"stage9/ops/associative_scan.py · stage9/ops/fused_scan.py",
+    snippet:"H_s = scan_fn(A_s, b_s, h)\nh = H_s[:, -1]"},
+  stmwrite: {name:"STM write + persistence tracking", sub:"decay γ^C · top-k surprise insert · persist += 1", group:"stm", x:344, y:640, w:230, h:104,
+    desc:"At the end of each chunk: decay masks by γ^C (γ=0.95), age all slots, reinforce hit slots by match confidence, insert up to top-k=3 most surprising tokens above surprise 0.3 into LRU slots (evicting oldest by write timestamp when tracking persistence). Persistence bookkeeping: overwritten slots get p=1, write surprise and stored mask; surviving active slots p←p+1; inactive stay 0. The stored mask is kept separately because bank masks decay quickly.",
+    formula:"M ← γ^C M + η Σ W·m·(1−surprise)\nK ← rms_norm(K + η Σ W·k_in·(1−surprise))\ninsert top-k (surprise>0.3) → evict LRU\nif written: p=1; surp=write_surprise; mask=write_mask\nelif active: p ← p+1",
+    params:"—", code:"stage9/layers/episodic_memory.py: update_chunk (tracking args)",
+    snippet:"new_mem, persist_new, slot_surp_new, written, slot_mask_new = \\\n    self.memory.update_chunk(K_s, write_mask, W_s, surprise_s, mem,\n        persistence=persist, slot_surprise=slot_surp, slot_mask=slot_mask)"},
+  promote: {name:"Consolidation & promotion", sub:"priority = surprise·(T−p)/T · cross T · top-k → LTM", group:"ltm", x:610, y:640, w:210, h:104,
+    desc:"Per unchanged chunk, every surviving STM slot accumulates a long-term consolidation priority weighted by surprise and remaining time (T − persistence), positive while p < T. When persistence crosses threshold T (m9: 2 chunks) and priority > 0, the top-k (≤2) crossing slots per batch are promoted into the LTM bank with weight priority / (1 + 0.5(T−1)). Once p ≥ T no further accumulation occurs; each slot can cross once.",
+    formula:"surv = (not written) & (p > 0)\ncontribution = slot_surp · clamp(T − p, 0) / T\npriority ← slot_surp (new) or priority + contribution (surv)\ncrossing = (p_new ≥ T) & (p < T) & (priority > 0)\ntop-k crossing → LTM.promote(key, slot_mask, w=priority/norm)",
+    params:"—", code:"stage9/models/eigrn.py: EIGRNBlock.forward (lterm branch)",
+    snippet:"T = cfg.lterm_persist_chunks\nw_age = (T - persist).clamp(min=0.0) / max(T, 1.0)\ncontrib = torch.where((~written) & (persist > 0), slot_surp_new * w_age, 0)\nprio_new = torch.where(written, slot_surp_new, prio + contrib)\ncrossing = (persist_new >= T) & (persist < T) & (prio_new > 0)\ntopv, topi = torch.topk(torch.where(crossing, prio_new, 0), kprom, dim=1)\nmem_lt = self.lterm.promote(ck, cm, wprom, topv > 0, mem_lt)"},
+  ffn: {name:"Residual + SwiGLU FFN", sub:"8 × 12·D² · 56.62M total", group:"core", x:344, y:790, w:440, h:56,
+    desc:"Standard residual + SwiGLU FFN: hidden size 4·D = 3072, gated by SiLU. Forms the bulk of the model parameters.",
+    formula:"y = x + H\ny = y + w_down( silu(w_gate(norm2(y))) ⊙ w_up(norm2(y)) )",
+    params:"7.08M / block", code:"stage9/models/eigrn.py: EIGRNBlock._ffn",
+    snippet:"def _ffn(self, x):\n    return self.w_down(F.silu(self.w_gate(x)) * self.w_up(x))"},
+  outhead: {name:"Final RMSNorm + logits", sub:"tied head 768 → 16384", group:"io", x:50, y:800, w:230, h:56,
+    desc:"Final RMSNorm then projection against the tied embedding matrix produces logits and cross-entropy against next token. Final hidden chunk means are also used as stop-gradient targets for the predictive aux loss.",
+    formula:"logits = F.linear(RMSNorm(x), Embed.weight)\nL_CE = cross_entropy(logits, targets)",
+    params:"tied (0 extra)", code:"stage9/models/eigrn.py: EIGRN._core_forward",
+    snippet:"x = self.norm(x)\nlogits = F.linear(x, self.embed.weight)"},
+  loss: {name:"Losses & aux head", sub:"CE + 0.05·MSE(next chunk mean hidden)", group:"loss", x:840, y:820, w:540, h:64,
+    desc:"Total training loss = cross-entropy + 1.0 × aux. For m8/m9 aux = {goal: 0.05 · MSE(pred(top goal pooled per chunk), stop-grad mean final hidden of next chunk)}. The pred head is a 2-layer GELU MLP (256→256→768). Sparse/key-align aux terms exist but are scaled to 0 in m8/m9.",
+    formula:"pred = MLP(mean_chunk(g_top[:, :-1]))\ntarget = sg(mean_chunk(x_final[:, 1:]))\nL = CE + 1.0 · 0.05 · MSE(pred, target)",
+    params:"pred 0.263M", code:"stage9/models/eigrn.py: EIGRN._core_forward; benchmarks/harness_core.py: train_model",
+    snippet:"pred = self.goal_stack.pred(top_g_chunks[:, :-1])\ntarget = xc[:, 1:].detach()\ngoal_aux = self.cfg.goal_aux_weight * F.mse_loss(pred.float(), target.float())"},
+  state: {name:"LayerState (detached carry state)", sub:"h · STM · g · LTM · persistence/priority/slot metadata", group:"core", x:840, y:510, w:540, h:86,
+    desc:"Per-layer resume state returned by prefill and consumed by step so decoding is constant-memory. All tensors are detached at chunk/call boundaries (no BPTT across unbounded history). STM and LTM banks are pure state (no learned parameters); memory slot tensors are not in the model state_dict.",
+    formula:"LayerState(\n  h: (B,D), mem: MemoryState(keys,masks,ages,timestamps),\n  g: (B,goal_dim), mem_lt: MemoryState(512 slots),\n  persist, prio, slot_surp: (B,N_stm),\n  slot_mask: (B,N_stm,G)\n)",
+    params:"—", code:"stage9/models/eigrn.py: class LayerState, EIGRN.init_states, _core_forward",
+    snippet:"states_out.append(LayerState(\n  h=h_last.detach(), mem=mem_last,\n  g=g_state_new.detach(),\n  mem_lt=stats.mem_lt.detach() if stats.mem_lt is not None else None,\n  persist=stats.persist.detach() if stats.persist is not None else None,\n  ...))"}
+};
+
+const EDGES = [
+  ["embed","inputproj","x"],
+  ["inputproj","proj","x_ℓ (per token)"],
+  ["proj","stmread","Q,K"],
+  ["proj","goalwalker","x_ℓ"],
+  ["goalwalker","goaladapter","g_ℓ"],
+  ["goaladapter","proj","ΔQ, ΔA"],
+  ["goalwalker","thinkloop","goal g_t"],
+  ["stmread","coact","P_mem, surprise"],
+  ["ltmbank","coact","P_ltm (soft)"],
+  ["stmread","thinkloop","read (snapshot)"],
+  ["ltmbank","thinkloop","read (snapshot)"],
+  ["thinkloop","proj","ΔQ_think, ΔA_think"],
+  ["coact","scan","U_tilde, A"],
+  ["scan","stmwrite","W, surprise"],
+  ["scan","ffn","H"],
+  ["stmwrite","promote","persistence, priority"],
+  ["promote","ltmbank","promote key+mask"],
+  ["ffn","outhead","x_{ℓ+1}"],
+  ["outhead","loss","logits"],
+  ["goalwalker","loss","g_top (aux)"],
+  ["state","stmwrite","carry"],
+];
+
+const graph = document.getElementById("graph");
+const edgesSvg = document.getElementById("edges");
+const details = document.getElementById("details");
+const mlist = document.getElementById("mlist");
+const nodeEl = {};
+
+for (const [id,m] of Object.entries(MODULES)) {
+  const d = document.createElement("div");
+  d.className = "node " + m.group;
+  d.id = "node-" + id;
+  d.style.left = m.x + "px"; d.style.top = m.y + "px";
+  d.style.width = m.w + "px"; d.style.height = m.h + "px";
+  d.innerHTML = `<div class="t">${m.name}</div><div class="s">${m.sub}</div>`;
+  d.addEventListener("click", () => select(id));
+  graph.appendChild(d); nodeEl[id] = d;
+  const li = document.createElement("li");
+  li.id = "li-" + id;
+  li.innerHTML = `<span>${m.name}</span><span class="g">${m.sub}</span>`;
+  li.addEventListener("click", () => select(id));
+  mlist.appendChild(li);
+}
+
+function centre(el){
+  const g = graph.getBoundingClientRect(), r = el.getBoundingClientRect();
+  return {x:r.left-g.left+r.width/2, y:r.top-g.top+r.height/2};
+}
+function drawEdges(){
+  edgesSvg.innerHTML = "";
+  const ns="http://www.w3.org/2000/svg";
+  const defs=document.createElementNS(ns,"defs");
+  const marker=document.createElementNS(ns,"marker");
+  marker.setAttribute("id","arr"); marker.setAttribute("markerWidth","7"); marker.setAttribute("markerHeight","7");
+  marker.setAttribute("refX","6"); marker.setAttribute("refY","3.5"); marker.setAttribute("orient","auto");
+  const poly=document.createElementNS(ns,"polygon");
+  poly.setAttribute("points","0 0, 7 3.5, 0 7"); poly.setAttribute("fill","#4a6a8f");
+  marker.appendChild(poly); defs.appendChild(marker); edgesSvg.appendChild(defs);
+  for (const [a,b,label] of EDGES) {
+    if (!nodeEl[a] || !nodeEl[b]) continue;
+    const A=centre(nodeEl[a]), B=centre(nodeEl[b]);
+    const line=document.createElementNS(ns,"line");
+    line.setAttribute("x1",A.x); line.setAttribute("y1",A.y);
+    line.setAttribute("x2",B.x); line.setAttribute("y2",B.y);
+    line.setAttribute("stroke","#3f5a7a"); line.setAttribute("stroke-width","1.5");
+    line.setAttribute("marker-end","url(#arr)");
+    if ((a==="goalwalker"||a==="goaladapter"||a==="thinkloop")) line.setAttribute("stroke-dasharray","5 4");
+    edgesSvg.appendChild(line);
+    if (label) {
+      const t=document.createElementNS(ns,"text");
+      t.setAttribute("x",(A.x+B.x)/2); t.setAttribute("y",(A.y+B.y)/2-4);
+      t.setAttribute("fill","#7d95b3"); t.setAttribute("font-size","10"); t.setAttribute("text-anchor","middle");
+      t.textContent=label; edgesSvg.appendChild(t);
+    }
+  }
+}
+function select(id){
+  document.querySelectorAll(".node").forEach(e=>e.classList.remove("sel"));
+  document.querySelectorAll("ul.list li").forEach(e=>e.classList.remove("sel"));
+  if (nodeEl[id]) nodeEl[id].classList.add("sel");
+  const li=document.getElementById("li-"+id); if (li) li.classList.add("sel");
+  const m=MODULES[id];
+  details.innerHTML = `
+    <h3 class="${m.group==='goal'?'g':m.group==='think'?'t':m.group==='stm'||m.group==='ltm'?'m':''}">${m.name}</h3>
+    <div class="muted" style="font-size:.78rem">${m.sub}</div>
+    <p>${m.desc}</p>
+    <div class="formula">${m.formula}</div>
+    <div class="kv"><b>params:</b> ${m.params}</div>
+    <div class="kv"><b>code:</b> ${m.code}</div>
+    <pre>${m.snippet}</pre>`;
+  details.scrollTop = 0;
+}
+drawEdges();
+window.addEventListener("resize", drawEdges);
+window.addEventListener("load", drawEdges);
+setTimeout(drawEdges, 100);
+
+// tabs
+document.querySelectorAll(".tab").forEach(tab=>{
+  tab.addEventListener("click",()=>{
+    document.querySelectorAll(".tab").forEach(t=>t.classList.remove("active"));
+    document.querySelectorAll(".view").forEach(v=>v.classList.remove("active"));
+    tab.classList.add("active");
+    document.getElementById("v-"+tab.dataset.v).classList.add("active");
+    if (tab.dataset.v==="diagram") { drawEdges(); setTimeout(drawEdges, 80); }
+    window.scrollTo({top:0, behavior:"instant"});
+  });
+});
+</script>
+</body>
+</html>
