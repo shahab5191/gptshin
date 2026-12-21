@@ -136,7 +136,7 @@
     <tr><td><b>m6</b> eigrn_goal</td><td>m5 backbone + chunk-level GRU goal stack</td><td>86.9M / 74.4M</td><td class="bad">leaky (chunk pooling) — rejected from causal comparisons</td></tr>
     <tr><td><b>m7</b> eigrn_walker</td><td>token-level lazy walker goal stack (causal)</td><td>85.4M / 72.8M</td><td>5k: val_bpb 1.2480 · causal</td></tr>
     <tr><td><b>m8</b> eigrn_walker_proj</td><td>m7 + goal-free input projection layer −1</td><td>87.7M / 75.1M</td><td>5k: val_bpb 1.2437 · causal · L0 dynamic</td></tr>
-    <tr><td><b>m9</b> eigrn_cognitive</td><td>m8 + long-term memory + K=2 think loop</td><td>91.3M / 78.7M</td><td>this guide's subject · training in progress</td></tr>
+    <tr><td><b>m9</b> eigrn_cognitive</td><td>m8 + long-term memory + K=2 think loop</td><td>91.3M / 78.7M</td><td>5k: val_bpb <b>1.2353</b> · MQAR@8k 29.5% · causal · LTM+think active</td></tr>
   </table>
   </div>
 
@@ -311,19 +311,19 @@ m_ltm    = repeat_interleave(P_ltm, D // G)               # soft graded mask</pr
   <div class="card">
     <p><b>Objective:</b> <code>L = CE(logits, next token) + 1.0 × aux</code>, where <code>aux["goal"] = 0.05 × MSE(pred(g_top pooled per chunk), sg(next chunk mean final hidden))</code>; <code>lambda_sparse = lambda_aux = 0</code> in m8/m9.</p>
     <p><b>Causality &amp; train/decode:</b> token-level walker and think loop update per token (no chunk pooling); memory banks read only the pre-chunk snapshot and write at chunk end; all carried states are detached.</p>
-    <p><b>m9 training status:</b> <span id="m9status" class="warn">running — final results filled after training</span></p>
+    <p><b>m9 training status:</b> <span id="m9status" class="good">complete — 5000 steps trained; Stage 3 benchmarks complete; final val_bpb 1.2353 (32w), bench ppl 41.4 / bpb 1.2204; MQAR@8k 29.5%, needle 7.3%; decoder 13.3 tok/s @8k, peak 1.44 GB</span></p>
   </div>
 
   <h2>Results so far (causal models)</h2>
   <div class="card">
   <table>
     <tr><th>metric</th><th>m5 v2_gb0 (135M non-embed)</th><th>m7 walker (72.8M)</th><th>m8 walker+layer−1 (75.1M)</th><th>m9 cognitive (78.7M)</th></tr>
-    <tr><td>val_bpb (32-window)</td><td>~1.2249</td><td>1.2480</td><td><b>1.2437</b></td><td id="m9row-bpb">…</td></tr>
-    <tr><td>bench val ppl / bpb</td><td>—</td><td>42.5 / 1.2311</td><td><b>41.9 / 1.2259</b></td><td id="m9row-ppl">…</td></tr>
-    <tr><td>MQAR @256 / 1024 / 8192</td><td>—</td><td>33.0 / 35.7 / 27.1%</td><td>31.6 / 31.8 / 26.8%</td><td id="m9row-mqar">…</td></tr>
-    <tr><td>varbind / needle</td><td>—</td><td>0.0% / 7.1%</td><td>0.0% / 0.1%</td><td id="m9row-vn">…</td></tr>
-    <tr><td>decode tok/s @8k / 32k</td><td>—</td><td>1.08 / 0.058</td><td>32.5 / 12.8</td><td id="m9row-dec">…</td></tr>
-    <tr><td>L0 ΔA mean / std @5k</td><td>—</td><td>32.2 / 1.1 (static)</td><td><b>28.5 / 5.4</b></td><td id="m9row-l0">…</td></tr>
+    <tr><td>val_bpb (32-window)</td><td>~1.2249</td><td>1.2480</td><td><b>1.2437</b></td><td><b>1.2353</b></td></tr>
+    <tr><td>bench val ppl / bpb</td><td>—</td><td>42.5 / 1.2311</td><td><b>41.9 / 1.2259</b></td><td><b>41.4 / 1.2204</b></td></tr>
+    <tr><td>MQAR @256 / 1024 / 8192</td><td>—</td><td>33.0 / 35.7 / 27.1%</td><td>31.6 / 31.8 / 26.8%</td><td><b>37.9 / 33.8 / 29.5%</b></td></tr>
+    <tr><td>varbind / needle</td><td>—</td><td>0.0% / 7.1%</td><td>0.0% / 0.1%</td><td>0.0% / <b>7.3%</b></td></tr>
+    <tr><td>decode tok/s @8k / 32k</td><td>—</td><td>1.08 / 0.058</td><td>32.5 / 12.8</td><td>13.3 / 5.2</td></tr>
+    <tr><td>L0 ΔA mean / std @5k</td><td>—</td><td>32.2 / 1.1 (static)</td><td><b>28.5 / 5.4</b></td><td><b>25.2 / 4.3</b></td></tr>
   </table>
   <p class="muted" style="font-size:.78rem">m6 (chunk-level goal stack) is excluded from causal comparisons: its chunk-pooled goal bias leaks future tokens within the same chunk (see tab 6).</p>
   </div>

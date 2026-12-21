@@ -23,6 +23,7 @@ from eigrn import load_tokenizer  # noqa: E402
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", required=True)
+    ap.add_argument("--kind", default="m7_eigrn_walker")
     ap.add_argument("--steps", type=int, default=1000)
     ap.add_argument("--cfg", default="{}", help="JSON overrides for m7 config")
     ap.add_argument("--aux-weight", type=float, default=1.0)
@@ -41,7 +42,7 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
     overwrite = json.loads(args.cfg)
-    cfg = {**CFGS["m7_eigrn_walker"], **overwrite}
+    cfg = {**CFGS[args.kind], **overwrite}
 
     device = torch.device("cuda")
     tokenizer = load_tokenizer()
