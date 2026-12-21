@@ -174,6 +174,10 @@ class EIGRNConfig:
     #   projection of the current main-stream token/chunk activation x, so even
     #   layer 0's goal bias is token-dynamic (concat [g_out, W_x x] -> adapter).
     goal_adapter_token_dim: int = 0
+    # goal_inject: in token mode, "token" injects the adapter bias per token;
+    #   "chunk" pools the walker state over each chunk before the adapter and
+    #   injects one bias per chunk (diagnostic for per-token vs per-chunk bias).
+    goal_inject: str = "token"
     rho_target: float = 0.25
     lambda_sparse: float = 0.1
     lambda_aux: float = 0.05
@@ -314,6 +318,7 @@ class GoalStack(nn.Module):
         scale_init: float = 1.0,
         input_mlp: bool = False,
         token_dim: int = 0,
+        inject: str = "token",
     ):
         super().__init__()
         self.n_layers = n_layers
@@ -323,6 +328,7 @@ class GoalStack(nn.Module):
         self.goal_mode = goal_mode
         self.max_rate = float(max_rate)
         self.token_dim = int(token_dim)
+        self.inject_chunk = inject == "chunk"
         if self.token_dim > 0:
             self.token_proj = nn.ModuleList(
                 [nn.Linear(d_model, self.token_dim) for _ in range(n_layers)]
@@ -423,7 +429,8 @@ class GoalStack(nn.Module):
         return g_out, h, bq, ba
 
     def forward_token(
-        self, layer_idx, x_tokens, g_prev, g_state, use_fused_scan: bool = True
+        self, layer_idx, x_tokens, g_prev, g_state, use_fused_scan: bool = True,
+        chunk_size: Optional[int] = None,
     ):
         """Token-level lazy walker for goal layer ``layer_idx``.
 
@@ -461,11 +468,29 @@ class GoalStack(nn.Module):
         g_out = scan_fn(a, b, g_state)  # (B,T,G)
         h = g_out[:, -1]  # (B,G) carried out
 
-        if self.token_dim > 0:
-            t_in = self.token_proj[layer_idx](x_tokens)
-            ad = self.adapter[layer_idx](torch.cat([g_out, t_in], dim=-1))
+        if self.inject_chunk and chunk_size is not None:
+            C = chunk_size
+            S = (T + C - 1) // C
+            g_ad = torch.stack(
+                [g_out[:, s * C:min((s + 1) * C, T)].mean(dim=1) for s in range(S)],
+                dim=1,
+            )  # (B,S,G)
+            x_ad = (
+                torch.stack(
+                    [x_tokens[:, s * C:min((s + 1) * C, T)].mean(dim=1) for s in range(S)],
+                    dim=1,
+                )
+                if self.token_dim > 0 else None
+            )
         else:
-            ad = self.adapter[layer_idx](g_out)  # (B,T,d_k+D)
+            g_ad = g_out
+            x_ad = x_tokens
+
+        if self.token_dim > 0:
+            t_in = self.token_proj[layer_idx](x_ad)
+            ad = self.adapter[layer_idx](torch.cat([g_ad, t_in], dim=-1))
+        else:
+            ad = self.adapter[layer_idx](g_ad)  # (B,S/T,d_k+D)
         aq = ad[..., : self.d_k]
         aa = ad[..., self.d_k :]
         bq = aq * torch.rsqrt(aq.pow(2).mean(dim=-1, keepdim=True) + _EPS)
@@ -844,6 +869,7 @@ class EIGRN(nn.Module):
                 scale_init=getattr(cfg, "goal_scale_init", 1.0),
                 input_mlp=getattr(cfg, "goal_input_mlp", False),
                 token_dim=getattr(cfg, "goal_adapter_token_dim", 0),
+                inject=getattr(cfg, "goal_inject", "token"),
             )
             if getattr(cfg, "goal_stack", False)
             else None
@@ -969,6 +995,7 @@ class EIGRN(nn.Module):
                         self.goal_stack.forward_token(
                             i, x, g_prev, g_in,
                             use_fused_scan=getattr(self.cfg, "use_fused_scan", True),
+                            chunk_size=C,
                         )
                     )
                 else:
