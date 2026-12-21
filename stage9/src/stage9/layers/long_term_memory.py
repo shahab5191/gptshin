@@ -94,16 +94,21 @@ class LongTermMemoryBank(nn.Module):
         """
         # decay masks slowly and age all slots
         keys = state.keys
+        # occupancy must be read from the pre-decay masks: empty slots (masks
+        # all zero) have random keys that can still match a query, and must
+        # never be "reconsolidated" into existence via recall attention.
+        occ = (state.masks.abs().sum(dim=-1) > 1e-6).to(keys.dtype)  # (B,N)
         masks = state.masks * self.decay_per_chunk
         ages = state.ages + 1.0
         if (recon_eta > 0.0 and W_read is not None and K_in is not None
                 and mask_in is not None and surprise_read is not None):
             conf = (1.0 - surprise_read).clamp(0.0, 1.0)  # (B,Cs)
-            dM = torch.einsum("bcn,bcg,bc->bng", W_read, mask_in, conf)
-            dK = torch.einsum("bcn,bcd,bc->bnd", W_read, K_in, conf)
+            W_eff = W_read * occ.unsqueeze(1)  # only occupied hits modify
+            dM = torch.einsum("bcn,bcg,bc->bng", W_eff, mask_in, conf)
+            dK = torch.einsum("bcn,bcd,bc->bnd", W_eff, K_in, conf)
             keys = _rms_norm(keys + recon_eta * dK)
             masks = (masks + recon_eta * dM).clamp(0.0, 1.0)
-            hit = W_read.sum(dim=1) > 1e-3  # (B,N)
+            hit = W_eff.sum(dim=1) > 1e-3  # (B,N)
             ages = torch.where(hit, torch.zeros_like(ages), ages)
         B, K, _ = cand_keys.shape
         b_idx = torch.arange(B, device=keys.device)
