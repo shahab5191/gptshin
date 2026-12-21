@@ -160,6 +160,16 @@ class EIGRNConfig:
     #   still moving lazily (long timescale) across the sequence.
     goal_mode: str = "chunk"
     goal_max_rate: float = 0.1
+    # goal_adapter_init_std: >0 -> initialise adapters with small random
+    #   weights (instead of exact zero) so the goal stream receives gradients
+    #   from step 0; pair with goal_scale_init < 1 to keep the initial
+    #   perturbation small.
+    # goal_scale_init: initial value of the per-layer q_scale / a_scale.
+    # goal_input_mlp: use a 2-layer GELU MLP (D->G->G) instead of a single
+    #   linear projection for the walker input.
+    goal_adapter_init_std: float = 0.0
+    goal_scale_init: float = 1.0
+    goal_input_mlp: bool = False
     rho_target: float = 0.25
     lambda_sparse: float = 0.1
     lambda_aux: float = 0.05
@@ -296,6 +306,9 @@ class GoalStack(nn.Module):
         goal_dim: int = 256,
         goal_mode: str = "chunk",
         max_rate: float = 0.1,
+        adapter_init_std: float = 0.0,
+        scale_init: float = 1.0,
+        input_mlp: bool = False,
     ):
         super().__init__()
         self.n_layers = n_layers
@@ -304,9 +317,21 @@ class GoalStack(nn.Module):
         self.goal_dim = goal_dim
         self.goal_mode = goal_mode
         self.max_rate = float(max_rate)
-        self.in_proj = nn.ModuleList(
-            [nn.Linear(d_model, goal_dim) for _ in range(n_layers)]
-        )
+        if input_mlp:
+            self.in_proj = nn.ModuleList(
+                [
+                    nn.Sequential(
+                        nn.Linear(d_model, goal_dim),
+                        nn.GELU(),
+                        nn.Linear(goal_dim, goal_dim),
+                    )
+                    for _ in range(n_layers)
+                ]
+            )
+        else:
+            self.in_proj = nn.ModuleList(
+                [nn.Linear(d_model, goal_dim) for _ in range(n_layers)]
+            )
         if goal_mode == "chunk":
             self.cells = nn.ModuleList(
                 [nn.GRUCell(goal_dim, goal_dim) for _ in range(n_layers)]
@@ -329,7 +354,10 @@ class GoalStack(nn.Module):
             [nn.Linear(goal_dim, d_k + d_model) for _ in range(n_layers)]
         )
         for lin in self.adapter:
-            nn.init.zeros_(lin.weight)
+            if adapter_init_std > 0.0:
+                nn.init.normal_(lin.weight, std=adapter_init_std)
+            else:
+                nn.init.zeros_(lin.weight)
             nn.init.zeros_(lin.bias)
         self.pred = nn.Sequential(
             nn.Linear(goal_dim, goal_dim),
@@ -344,8 +372,8 @@ class GoalStack(nn.Module):
         # magnitude of the goal bias is bounded and cannot grow into a runaway
         # static bias that saturates the forget gate A.  Init 1.0 == the
         # natural scale of Q (rms_norm -> RMS 1) and of A_logits (~std 1).
-        self.q_scale = nn.Parameter(torch.ones(n_layers))
-        self.a_scale = nn.Parameter(torch.ones(n_layers))
+        self.q_scale = nn.Parameter(torch.full((n_layers,), float(scale_init)))
+        self.a_scale = nn.Parameter(torch.full((n_layers,), float(scale_init)))
 
     def forward(self, layer_idx, chunk_pool, g_prev, g_state):
         """Run goal layer ``layer_idx`` over the sequence's chunks.
@@ -793,6 +821,9 @@ class EIGRN(nn.Module):
                 cfg.goal_dim,
                 goal_mode=getattr(cfg, "goal_mode", "chunk"),
                 max_rate=getattr(cfg, "goal_max_rate", 0.1),
+                adapter_init_std=getattr(cfg, "goal_adapter_init_std", 0.0),
+                scale_init=getattr(cfg, "goal_scale_init", 1.0),
+                input_mlp=getattr(cfg, "goal_input_mlp", False),
             )
             if getattr(cfg, "goal_stack", False)
             else None

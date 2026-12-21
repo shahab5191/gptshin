@@ -217,6 +217,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                    help="expected non-embedding params in millions for the gate")
     p.add_argument("--aux-weight", type=float, default=0.0,
                    help="weight on model aux losses (e.g. goal predictive loss)")
+    p.add_argument("--cfg-override", default="",
+                   help="JSON dict merged into CFGS[kind] (for probes/variants)")
     args = p.parse_args(argv)
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
@@ -227,6 +229,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     os.makedirs(args.out, exist_ok=True)
 
     kinds = [x.strip() for x in args.models.split(",")]
+    if args.cfg_override:
+        _ov = json.loads(args.cfg_override)
+        for _k in kinds:
+            CFGS[_k] = {**CFGS[_k], **_ov}
+        print(f"[cfg-override] {_ov}", flush=True)
 
     # Fast mode: shrink everything to make a seconds-long smoke test (validates
     # the pipeline end-to-end without the multi-hour real training).
