@@ -216,7 +216,8 @@ MICRO_BATCH = {
     # m8 = m7 + input projection layer (~87.7M total, 75.1M non-embed)
     "m8_eigrn_walker_proj": 12,
     # m9 = m8 + LTM + think loop (~91.3M total, ~78.7M non-embed)
-    "m9_eigrn_cognitive": 12,
+    # micro=12 OOMs; micro=10 -> 12.6 GB peak, ~24.7k tok/s (61,440 tok/step)
+    "m9_eigrn_cognitive": 10,
 }
 
 
