@@ -99,11 +99,12 @@ def build_model(kind: str, vocab_size: int, cfg: dict) -> nn.Module:
                 **cfg,
             )
             return EIGRN(c)
-    if kind == "m6_eigrn_goal":
+    if kind in ("m6_eigrn_goal", "m7_eigrn_walker"):
         # Stage9 reference EIGRN-Human + deep slow goal stack (GoalStack): a
-        # parallel deep stream of goal latents (GRU across chunks, chained in
-        # depth) that biases memory query Q and recurrent forget gate A through
-        # shallow zero-init adapters, with a predictive auxiliary loss.
+        # parallel deep stream of goal latents (chained in depth) that biases
+        # memory query Q and recurrent forget gate A through shallow zero-init
+        # adapters, with a predictive auxiliary loss.  m6 = chunk-GRU slow
+        # state; m7 = per-token lazy walker slow state (goal_mode="token").
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         p = os.path.join(root, "stage9", "src")
         if os.path.isdir(p) and p not in sys.path:
@@ -140,6 +141,20 @@ CFGS = {
         goal_stack=True, goal_dim=256, goal_aux_weight=0.05,
         lambda_sparse=0.0, lambda_aux=0.0,
     ),
+    # m7_eigrn_walker: same ~88M base/GoalStack, but the slow goal stream is a
+    # per-token lazy walker (goal_mode="token", max update rate 0.1/token,
+    # lifetime spread ~15..200 tokens): g_t = (1-r_t)·g_{t-1} + r_t·u_t over
+    # EVERY token from the beginning, fully token-dynamic at all layers.
+    "m7_eigrn_walker": dict(
+        d_model=768, n_layers=8, g_blocks=64, d_k=64, n_slots=128, top_r=4,
+        chunk_size=256,
+        use_memory=True, temporal_memory=True, read_threshold=0.5,
+        write_topk=3, write_threshold=0.3, coactivate=True,
+        learnable_read_threshold=False, gain_bias=True, gain_bias_init=0.0,
+        goal_stack=True, goal_dim=256, goal_aux_weight=0.05,
+        goal_mode="token", goal_max_rate=0.1,
+        lambda_sparse=0.0, lambda_aux=0.0,
+    ),
 }
 
 # Per-model micro-batch, chosen to keep peak VRAM < 12 GB while maximizing GPU
@@ -159,6 +174,9 @@ MICRO_BATCH = {
     "m5_eigrn_human": 4,
     # m6 goal stack (87M total, d=768, L=8, chunk 256): micro=16 -> 12.6 GB peak, 47.9k tok/s (fastest)
     "m6_eigrn_goal": 16,
+    # m7 token-level lazy walker (85.4M total, 72.8M non-embed): micro=12 ->
+    # 12.3 GB peak, 40.4k tok/s (micro=16 OOMs; micro=8 -> 7.9 GB, 36.8k tok/s)
+    "m7_eigrn_walker": 12,
 }
 
 

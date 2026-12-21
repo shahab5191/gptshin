@@ -151,6 +151,15 @@ class EIGRNConfig:
     goal_stack: bool = False
     goal_dim: int = 256
     goal_aux_weight: float = 0.0
+    # goal_mode: "chunk" = one GRU update per chunk (slow, chunk-driven);
+    #   "token" = per-token lazy walker: an affine recurrence over EVERY token
+    #   g_t = (1 - r_t) * g_{t-1} + r_t * u_t with a small bounded update rate
+    #   r_t <= goal_max_rate (parallelised with the exact associative scan).
+    #   The walker integrates all tokens from the beginning of the stream,
+    #   so every layer's goal state / adapter is fully token-dynamic while
+    #   still moving lazily (long timescale) across the sequence.
+    goal_mode: str = "chunk"
+    goal_max_rate: float = 0.1
     rho_target: float = 0.25
     lambda_sparse: float = 0.1
     lambda_aux: float = 0.05
@@ -279,18 +288,43 @@ class GoalStack(nn.Module):
     "predict the next chunk's hidden state" loss.
     """
 
-    def __init__(self, n_layers: int, d_model: int, d_k: int, goal_dim: int = 256):
+    def __init__(
+        self,
+        n_layers: int,
+        d_model: int,
+        d_k: int,
+        goal_dim: int = 256,
+        goal_mode: str = "chunk",
+        max_rate: float = 0.1,
+    ):
         super().__init__()
         self.n_layers = n_layers
         self.d_model = d_model
         self.d_k = d_k
         self.goal_dim = goal_dim
+        self.goal_mode = goal_mode
+        self.max_rate = float(max_rate)
         self.in_proj = nn.ModuleList(
             [nn.Linear(d_model, goal_dim) for _ in range(n_layers)]
         )
-        self.cells = nn.ModuleList(
-            [nn.GRUCell(goal_dim, goal_dim) for _ in range(n_layers)]
-        )
+        if goal_mode == "chunk":
+            self.cells = nn.ModuleList(
+                [nn.GRUCell(goal_dim, goal_dim) for _ in range(n_layers)]
+            )
+        elif goal_mode == "token":
+            # Lazy walker: per-token update rate r_t = max_rate * sigmoid(...)
+            # with per-layer, per-channel learned rate logits initialised to
+            # span a range of lifetimes (~15 to ~200 tokens at max_rate 0.1),
+            # so some channels are very slow integrators and others faster.
+            self.rate_proj = nn.ModuleList(
+                [nn.Linear(d_model, goal_dim) for _ in range(n_layers)]
+            )
+            init_logits = torch.linspace(-3.0, 1.0, goal_dim)
+            self.rate_bias = nn.Parameter(
+                init_logits.unsqueeze(0).repeat(n_layers, 1).clone()
+            )
+        else:
+            raise ValueError(f"unknown goal_mode {goal_mode!r}")
         self.adapter = nn.ModuleList(
             [nn.Linear(goal_dim, d_k + d_model) for _ in range(n_layers)]
         )
@@ -302,7 +336,8 @@ class GoalStack(nn.Module):
             nn.GELU(),
             nn.Linear(goal_dim, d_model),
         )
-        # initial goal vector for the first goal layer (broadcast over chunks)
+        # initial goal vector for the first goal layer (broadcast over chunks;
+        # in token mode it is the additive prior on layer 0's per-token input)
         self.g_init = nn.Parameter(torch.zeros(goal_dim))
         # learnable per-layer output scales for the two adapter biases.  The
         # adapter outputs are RMS-normalised (unit RMS) before scaling, so the
@@ -338,6 +373,54 @@ class GoalStack(nn.Module):
         # per-layer scale.  This bounds the goal bias to a healthy fraction of
         # Q's / A_logits' natural scale (both ~RMS 1) so it can neither vanish
         # nor run away into a static bias that saturates the forget gate.
+        bq = aq * torch.rsqrt(aq.pow(2).mean(dim=-1, keepdim=True) + _EPS)
+        ba = aa * torch.rsqrt(aa.pow(2).mean(dim=-1, keepdim=True) + _EPS)
+        bq = bq * self.q_scale[layer_idx]
+        ba = ba * self.a_scale[layer_idx]
+        return g_out, h, bq, ba
+
+    def forward_token(
+        self, layer_idx, x_tokens, g_prev, g_state, use_fused_scan: bool = True
+    ):
+        """Token-level lazy walker for goal layer ``layer_idx``.
+
+        x_tokens: (B, T, D)  main-stream activation entering the matching
+                             EIGRN block (per token)
+        g_prev:   (B, T, G)  previous goal layer's per-token state (None for l=0)
+        g_state:  (B, G)     carried walker state at the end of the last call
+        Returns (g_out (B,T,G), g_state_new (B,G), bq (B,T,d_k), ba (B,T,D)).
+
+        The walker is a lazy affine recurrence over every token::
+
+            u_t = in_proj(x_t) (+ g_{l-1,t} or g_init)
+            r_t = max_rate * sigmoid(rate_proj(x_t) + rate_bias_l)
+            g_t = (1 - r_t) * g_{t-1} + r_t * u_t
+
+        with ``r_t`` bounded to ``(0, max_rate)`` so the state moves slowly
+        (timescale ~1/r per channel) yet is fully token-dynamic at every
+        layer.  The recurrence is evaluated in parallel with the exact
+        associative scan and carried across calls in ``LayerState.g``.
+        """
+        B, T, D = x_tokens.shape
+        u = self.in_proj[layer_idx](x_tokens)  # (B,T,G)
+        if g_prev is not None:
+            u = u + g_prev
+        else:
+            u = u + self.g_init.view(1, 1, -1)
+        r = self.max_rate * torch.sigmoid(
+            self.rate_proj[layer_idx](x_tokens)
+            + self.rate_bias[layer_idx].view(1, 1, -1)
+        )  # (B,T,G) in (0, max_rate)
+        a = 1.0 - r
+        b = r * u
+        # The associative scan is exact and parallel over all T tokens.
+        scan_fn = fused_scan if use_fused_scan else parallel_scan
+        g_out = scan_fn(a, b, g_state)  # (B,T,G)
+        h = g_out[:, -1]  # (B,G) carried out
+
+        ad = self.adapter[layer_idx](g_out)  # (B,T,d_k+D)
+        aq = ad[..., : self.d_k]
+        aa = ad[..., self.d_k :]
         bq = aq * torch.rsqrt(aq.pow(2).mean(dim=-1, keepdim=True) + _EPS)
         ba = aa * torch.rsqrt(aa.pow(2).mean(dim=-1, keepdim=True) + _EPS)
         bq = bq * self.q_scale[layer_idx]
@@ -504,11 +587,19 @@ class EIGRNBlock(nn.Module):
             K_s = K_in[:, c0:c1]
             Pt_s = P_tok[:, c0:c1]
             beta_s = beta[:, c0:c1]
-            # goal-stack biases (per chunk): memory query + recurrent forget gate
+            # goal-stack biases: memory query + recurrent forget gate.
+            # They may be chunk-level (B,S,*) or token-level (B,T,*) -- the
+            # latter is produced by the per-token lazy walker (goal_mode="token").
             if goal_bq is not None:
-                Q_s = Q_s + goal_bq[:, s : s + 1, :]
+                if goal_bq.shape[1] == S:
+                    Q_s = Q_s + goal_bq[:, s : s + 1, :]
+                else:
+                    Q_s = Q_s + goal_bq[:, c0:c1, :]
             if goal_ba is not None:
-                A_s = torch.sigmoid(A_logits[:, c0:c1] + goal_ba[:, s : s + 1, :])
+                if goal_ba.shape[1] == S:
+                    A_s = torch.sigmoid(A_logits[:, c0:c1] + goal_ba[:, s : s + 1, :])
+                else:
+                    A_s = torch.sigmoid(A_logits[:, c0:c1] + goal_ba[:, c0:c1, :])
 
             # ---- episodic read ----------------------------------------- #
             if self.use_memory:
@@ -695,7 +786,14 @@ class EIGRN(nn.Module):
         self.blocks = nn.ModuleList([EIGRNBlock(cfg) for _ in range(cfg.n_layers)])
         # deep slow goal/prediction stream (optional; parallel to the blocks)
         self.goal_stack = (
-            GoalStack(cfg.n_layers, cfg.d_model, cfg.d_k, cfg.goal_dim)
+            GoalStack(
+                cfg.n_layers,
+                cfg.d_model,
+                cfg.d_k,
+                cfg.goal_dim,
+                goal_mode=getattr(cfg, "goal_mode", "chunk"),
+                max_rate=getattr(cfg, "goal_max_rate", 0.1),
+            )
             if getattr(cfg, "goal_stack", False)
             else None
         )
@@ -798,6 +896,7 @@ class EIGRN(nn.Module):
         active_count = self._zero(device)
 
         use_goal = self.goal_stack is not None
+        goal_mode = getattr(self.cfg, "goal_mode", "chunk")
         C = self.cfg.chunk_size
         S = (T + C - 1) // C
         g_prev = None
@@ -808,17 +907,28 @@ class EIGRN(nn.Module):
             goal_ba = None
             g_state_new = None
             if use_goal:
-                # chunk-pooled main input summary (B, S, D)
-                pool = torch.stack(
-                    [x[:, s * C: min((s + 1) * C, T)].mean(dim=1) for s in range(S)],
-                    dim=1,
-                )
                 g_in = states[i].g
                 if g_in is None:
                     g_in = x.new_zeros(B, self.cfg.goal_dim)
-                g_out, g_state_new, goal_bq, goal_ba = self.goal_stack.forward(
-                    i, pool, g_prev, g_in
-                )
+                if goal_mode == "token":
+                    # Per-token lazy walker over the full sequence: every
+                    # layer's goal state (and adapter bias) varies per token
+                    # while moving slowly across the stream.
+                    g_out, g_state_new, goal_bq, goal_ba = (
+                        self.goal_stack.forward_token(
+                            i, x, g_prev, g_in,
+                            use_fused_scan=getattr(self.cfg, "use_fused_scan", True),
+                        )
+                    )
+                else:
+                    # chunk-pooled main input summary (B, S, D)
+                    pool = torch.stack(
+                        [x[:, s * C: min((s + 1) * C, T)].mean(dim=1) for s in range(S)],
+                        dim=1,
+                    )
+                    g_out, g_state_new, goal_bq, goal_ba = self.goal_stack.forward(
+                        i, pool, g_prev, g_in
+                    )
                 g_prev = g_out
                 top_g = g_out
 
@@ -859,7 +969,16 @@ class EIGRN(nn.Module):
                 [x[:, s * C: min((s + 1) * C, T)].mean(dim=1) for s in range(S)],
                 dim=1,
             )  # (B,S,D)
-            pred = self.goal_stack.pred(top_g[:, :-1])  # (B,S-1,D)
+            # In token mode top_g is (B,T,G): pool it per chunk for the
+            # "predict the next chunk's mean hidden" auxiliary loss.
+            if top_g.shape[1] == T:
+                top_g_chunks = torch.stack(
+                    [top_g[:, s * C: min((s + 1) * C, T)].mean(dim=1) for s in range(S)],
+                    dim=1,
+                )  # (B,S,G)
+            else:
+                top_g_chunks = top_g  # (B,S,G)
+            pred = self.goal_stack.pred(top_g_chunks[:, :-1])  # (B,S-1,D)
             target = xc[:, 1:].detach()
             goal_aux = self.cfg.goal_aux_weight * F.mse_loss(
                 pred.float(), target.float()
