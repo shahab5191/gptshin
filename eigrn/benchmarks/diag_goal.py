@@ -87,8 +87,9 @@ def main():
         orig = blk.forward
 
         def mk(orig, blk, i):
-            def bw(x, h0, mem0, goal_bq=None, goal_ba=None):
-                out = orig(x, h0, mem0, goal_bq=goal_bq, goal_ba=goal_ba)
+            def bw(x, h0, mem0, goal_bq=None, goal_ba=None, *args, **kwargs):
+                out = orig(x, h0, mem0, goal_bq=goal_bq, goal_ba=goal_ba,
+                           *args, **kwargs)
                 if goal_ba is not None:
                     z = blk.norm1(x)
                     Ainfo[i] = (blk.W_a(z).float().detach(), goal_ba.detach().float())
