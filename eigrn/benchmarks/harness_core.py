@@ -97,7 +97,8 @@ def gate_bpb_identity(model: nn.Module, vocab: int, d_model: int, device: torch.
     """Untrained model must produce CE ~ ln(V), not exploding."""
     ids = torch.randint(0, vocab, (2, 256), device=device)
     tgt = torch.randint(0, vocab, (2, 256), device=device)
-    with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+    with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.bfloat16,
+                                         enabled=device.type == "cuda"):
         logits, _ = model.forward_train(ids, tgt)
     V = logits.shape[-1]
     ce = float(F.cross_entropy(logits.reshape(-1, V).float(), tgt.reshape(-1)).item())
@@ -158,6 +159,8 @@ def train_model(model, kind, data, val_data, tokenizer, device, args, log_root):
     metrics_path = os.path.join(log_root, f"{kind}_metrics.jsonl")
 
     optimizer = make_optimizer(model, lr, args.weight_decay)
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     start_step = 0
     if os.path.exists(ckpt_path):
         sd = torch.load(ckpt_path, map_location="cpu", weights_only=True)

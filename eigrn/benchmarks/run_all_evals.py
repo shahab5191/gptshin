@@ -27,6 +27,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import os
@@ -335,6 +336,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"  {kind}: nonembed={p['nonembed_params']/1e6:.2f}M "
               f"(ok={p['within_1.5M']}), untrained_ce={b['untrained_ce']:.2f} (ok={b['ok']})")
         del model
+        gc.collect()
+        torch.cuda.empty_cache()
 
     # fail-fast on param mismatch (only in full mode; --fast uses tiny configs)
     for kind in kinds:

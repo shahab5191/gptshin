@@ -110,6 +110,10 @@ class EIGRNConfig:
     use_fused_scan: bool = True  # use the Triton fused_scan kernel for the recurrence
     use_fused_memory: bool = True  # use the fused read+surprise+update path for memory
     grad_checkpointing: bool = False  # recompute FFN activations to save VRAM
+    # grad_checkpoint_full: recompute the whole EIGRNBlock forward in backward
+    # (much larger activation memory saving; slower compute).  Used for the
+    # scaled 300M m9 model on 16GB GPUs.
+    grad_checkpoint_full: bool = False
     use_memory: bool = True  # False -> ablate the episodic index (recurrence only)
     dense: bool = (
         False  # True -> routing mask forced to all-ones (no sparsity; M4 baseline only)
@@ -737,14 +741,31 @@ class EIGRNBlock(nn.Module):
 
         z = self.norm1(x)
 
-        # Projections over the whole sequence (O(T) parallel).
-        U = self.W_u(z)  # (B,T,D)
-        A_logits = self.W_a(z)  # (B,T,D) forget gate logits
+        # Projections over the whole sequence (O(T) parallel), fused into a
+        # single GEMM over the shared input z (6x fewer saved input copies,
+        # faster; parameter modules / state_dict unchanged).
+        G = self.cfg.g_blocks
+        W_proj = torch.cat(
+            (
+                self.W_u.weight, self.W_a.weight,
+                self.W_q.weight, self.W_k.weight,
+                self.W_c.weight, self.W_beta.weight,
+            ),
+            dim=0,
+        )
+        proj = F.linear(z, W_proj)  # (B,T, 2D + 2d_k + 2G)
+        i0 = D
+        i1 = 2 * D
+        i2 = i1 + self.d_k
+        i3 = i2 + self.d_k
+        i4 = i3 + G
+        U = proj[..., :i0]  # (B,T,D)
+        A_logits = proj[..., i0:i1]  # (B,T,D) forget gate logits
         A = torch.sigmoid(A_logits)  # (B,T,D) forget gate in (0,1)
-        Q = _rms_norm(self.W_q(z))  # (B,T,d_k)
-        K_in = _rms_norm(self.W_k(z))  # (B,T,d_k)
-        P_tok = torch.sigmoid(self.W_c(z))  # (B,T,G)
-        beta = torch.sigmoid(self.W_beta(z))  # (B,T,G)
+        Q = _rms_norm(proj[..., i1:i2])  # (B,T,d_k)
+        K_in = _rms_norm(proj[..., i2:i3])  # (B,T,d_k)
+        P_tok = torch.sigmoid(proj[..., i3:i4] + self.W_c.bias)  # (B,T,G)
+        beta = torch.sigmoid(proj[..., i4:] + self.W_beta.bias)  # (B,T,G)
 
         h = h0
         mem: MemoryState = mem0
@@ -1283,6 +1304,112 @@ class EIGRN(nn.Module):
             )
         return out
 
+    # -- full-block activation checkpointing ------------------------------ #
+    def _block_call_ckpt(self, block, x, st, goal_bq, goal_ba, g_tok):
+        """Run ``block`` under activation checkpointing, returning its normal
+        outputs.  Handles the stateful memory step counter so that recomputation
+        starts from the same value as the original forward pass.
+        """
+        dev = x.device
+        dummy = x.new_zeros(0)
+        def t_or(t):
+            return t if t is not None else dummy
+
+        def mat(t):
+            return t if t is not None else dummy
+
+        has_bq = goal_bq is not None
+        has_ba = goal_ba is not None
+        has_g = g_tok is not None
+        mem = st.mem
+        has_ts = mem.timestamps is not None
+        has_lt = st.mem_lt is not None
+        if has_lt:
+            lt = st.mem_lt
+            has_lts = lt.timestamps is not None
+            lk, lm, la = lt.keys, lt.masks, lt.ages
+            lts = mat(lt.timestamps)
+            p0 = t_or(st.persist)
+            pr0 = t_or(st.prio)
+            ss0 = t_or(st.slot_surp)
+            sm0 = t_or(st.slot_mask)
+        else:
+            has_lts = False
+            lk = lm = la = lts = p0 = pr0 = ss0 = sm0 = dummy
+
+        sc0 = block.memory.step_counter.detach().clone()
+        fn = lambda x_, h0_, mk, mm, ma, mts, gbq, gba, gctx, lk_, lm_, la_, lts_, p_, pr_, ss_, sm_: self._block_ckpt_fn(
+            block, x_, h0_, mk, mm, ma, mts, has_ts, gbq, gba, gctx,
+            has_bq, has_ba, has_g, lk_, lm_, la_, lts_, has_lt, has_lts,
+            p_, pr_, ss_, sm_, sc0, dummy,
+        )
+        outs = _checkpoint(
+            fn, x, st.h, mem.keys, mem.masks, mem.ages, mat(mem.timestamps),
+            t_or(goal_bq), t_or(goal_ba), t_or(g_tok),
+            lk, lm, la, lts, p0, pr0, ss0, sm0,
+            use_reentrant=False,
+        )
+        (y, h_last, mk, mm, ma, mts, p_soft, m_eff, cos, conf,
+         lk_o, lm_o, la_o, lts_o, p_o, pr_o, ss_o, sm_o) = outs
+        mem_out = MemoryState(
+            keys=mk, masks=mm, ages=ma,
+            timestamps=mts if has_ts else None,
+        )
+        mem_lt_out = None
+        if has_lt:
+            mem_lt_out = MemoryState(
+                keys=lk_o, masks=lm_o, ages=la_o,
+                timestamps=lts_o if has_lts else None,
+            )
+        stats = _BlockStats(
+            p_soft=p_soft, m_eff=m_eff, cos=cos, conf=conf,
+            mem_lt=mem_lt_out,
+            persist=p_o if has_lt else None,
+            prio=pr_o if has_lt else None,
+            slot_surp=ss_o if has_lt else None,
+            slot_mask=sm_o if has_lt else None,
+            promoted_count=None,
+        )
+        return y, h_last, mem_out, stats
+
+    def _block_ckpt_fn(self, block, x, h0, mk, mm, ma, mts, has_ts,
+                       gbq, gba, gctx, has_bq, has_ba, has_g,
+                       lk, lm, la, lts, has_lt, has_lts,
+                       p, pr, ss, sm, sc0, dummy):
+        with torch.no_grad():
+            block.memory.step_counter.copy_(sc0)
+        mem = MemoryState(keys=mk, masks=mm, ages=ma,
+                          timestamps=mts if has_ts else None)
+        mem_lt = None
+        if has_lt:
+            mem_lt = MemoryState(keys=lk, masks=lm, ages=la,
+                                 timestamps=lts if has_lts else None)
+        y, h_last, mem_last, stats = block(
+            x, h0, mem,
+            goal_bq=gbq if has_bq else None,
+            goal_ba=gba if has_ba else None,
+            goal_ctx_tok=gctx if has_g else None,
+            mem_lt0=mem_lt,
+            persist0=p if has_lt else None,
+            prio0=pr if has_lt else None,
+            slot_surp0=ss if has_lt else None,
+            slot_mask0=sm if has_lt else None,
+        )
+        mts_out = mem_last.timestamps if mem_last.timestamps is not None else dummy
+        if stats.mem_lt is not None:
+            lk_o, lm_o, la_o = stats.mem_lt.keys, stats.mem_lt.masks, stats.mem_lt.ages
+            lts_o = (stats.mem_lt.timestamps if stats.mem_lt.timestamps is not None
+                     else dummy)
+        else:
+            lk_o = lm_o = la_o = lts_o = dummy
+        p_o = stats.persist if stats.persist is not None else dummy
+        pr_o = stats.prio if stats.prio is not None else dummy
+        ss_o = stats.slot_surp if stats.slot_surp is not None else dummy
+        sm_o = stats.slot_mask if stats.slot_mask is not None else dummy
+        return (y, h_last, mem_last.keys, mem_last.masks, mem_last.ages, mts_out,
+                stats.p_soft, stats.m_eff, stats.cos, stats.conf,
+                lk_o, lm_o, la_o, lts_o, p_o, pr_o, ss_o, sm_o)
+
     # -- core ------------------------------------------------------------- #
     def _core_forward(
         self,
@@ -1371,16 +1498,21 @@ class EIGRN(nn.Module):
                         )
                     g_tok = torch.cat(parts_g, dim=1)
 
-            x, h_last, mem_last, stats = block(
-                x, states[i].h, states[i].mem,
-                goal_bq=goal_bq, goal_ba=goal_ba,
-                goal_ctx_tok=g_tok,
-                mem_lt0=states[i].mem_lt,
-                persist0=states[i].persist,
-                prio0=states[i].prio,
-                slot_surp0=states[i].slot_surp,
-                slot_mask0=states[i].slot_mask,
-            )
+            if getattr(self.cfg, "grad_checkpoint_full", False) and self.training:
+                x, h_last, mem_last, stats = self._block_call_ckpt(
+                    block, x, states[i], goal_bq, goal_ba, g_tok
+                )
+            else:
+                x, h_last, mem_last, stats = block(
+                    x, states[i].h, states[i].mem,
+                    goal_bq=goal_bq, goal_ba=goal_ba,
+                    goal_ctx_tok=g_tok,
+                    mem_lt0=states[i].mem_lt,
+                    persist0=states[i].persist,
+                    prio0=states[i].prio,
+                    slot_surp0=states[i].slot_surp,
+                    slot_mask0=states[i].slot_mask,
+                )
 
             # Detached resume snapshot.
             mem_last = mem_last.detach()
