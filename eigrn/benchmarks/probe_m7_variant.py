@@ -48,7 +48,7 @@ def main():
     tokenizer = load_tokenizer()
     vocab = tokenizer.vocab_size
     torch.manual_seed(0)
-    model = build_model("m7_eigrn_walker", vocab, cfg).to(device)
+    model = build_model(args.kind, vocab, cfg).to(device)
     n_tot = sum(p.numel() for p in model.parameters())
     n_emb = model.embed.weight.numel()
     print(f"[probe {args.name}] total {n_tot/1e6:.2f}M nonembed {(n_tot-n_emb)/1e6:.2f}M "
@@ -69,7 +69,7 @@ def main():
             log_every=args.log_every, save_every=10**9,
             aux_weight=args.aux_weight),
         args.out)
-    summary = {"name": args.name, "cfg_overrides": overwrite,
+    summary = {"name": args.name, "kind": args.kind, "cfg_overrides": overwrite,
                "aux_weight": args.aux_weight, "steps": args.steps,
                "tokens_per_step": tps, "total_params": n_tot,
                "nonembed_params": n_tot - n_emb, **m}
