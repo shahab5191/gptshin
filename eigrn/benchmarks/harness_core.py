@@ -198,8 +198,14 @@ def train_model(model, kind, data, val_data, tokenizer, device, args, log_root):
             win_nats += ce.item()
             win_bytes += int(byte_len[yb].sum().item())
             win_tokens += yb.numel()
+            # Drop per-microbatch tensors before the next forward (otherwise
+            # the previous ~B*T*V logits tensor stays alive during the next
+            # forward and inflates peak VRAM).
+            del xb, yb, logits, aux, ce, extra, loss
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
         step_time += time.time() - t0
 
         if (step + 1) % args.log_every == 0:

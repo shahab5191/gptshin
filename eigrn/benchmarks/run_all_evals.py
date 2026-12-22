@@ -242,9 +242,9 @@ MICRO_BATCH = {
     # m9 = m8 + LTM + think loop (~91.3M total, ~78.7M non-embed)
     # micro=12 OOMs; micro=10 -> 12.6 GB peak, ~24.7k tok/s (61,440 tok/step)
     "m9_eigrn_cognitive": 10,
-    # m9 300M (d=1024, L=18, chunk512, full-block grad checkpoint): micro=8 ->
-    # 11.5 GB peak, ~8.7k tok/s; micro=12 OOM on 16GB
-    "m9_eigrn_cognitive_300m": 8,
+    # m9 300M (d=1024, L=18, chunk512, full-block grad checkpoint): micro=6
+    # leaves ~2GB+ headroom for allocator/optimizer states (micro=8 OOM'd later)
+    "m9_eigrn_cognitive_300m": 6,
 }
 
 
