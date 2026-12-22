@@ -328,6 +328,23 @@ m_ltm    = repeat_interleave(P_ltm, D // G)               # soft graded mask</pr
   <p class="muted" style="font-size:.78rem">m6 (chunk-level goal stack) is excluded from causal comparisons: its chunk-pooled goal bias leaks future tokens within the same chunk (see tab 6).</p>
   </div>
 
+  <h2>m9 cognitive 300M run (d=1024, L=18, chunk=512, full-block checkpoint)</h2>
+  <div class="card">
+  <p><b>314.0M total / 297.2M non-embed</b> · 5000 steps · 61,440 tok/step · ~8.0k tok/s · causal.
+  Final val_bpb (32w) <b>1.1580</b>, bench val ppl <b>33.0</b> / bpb <b>1.1480</b>.</p>
+  <table>
+    <tr><th>metric</th><th>m9 300M</th><th>m0 transformer (134M non-embed)</th><th>m9 91M</th></tr>
+    <tr><td>val_bpb @5k (log)</td><td><b>1.1723</b></td><td>1.1754</td><td>1.2525</td></tr>
+    <tr><td>val_bpb (32w)</td><td><b>1.1580</b></td><td>1.0742 (@10k steps)</td><td>1.2353</td></tr>
+    <tr><td>MQAR @256/1024/8192</td><td>32.8 / 33.2 / 27.3%</td><td>100 / 100 / 5.9%</td><td>37.9 / 33.8 / 29.5%</td></tr>
+    <tr><td>varbind / needle</td><td><b>6.6%</b> / 0.0%</td><td>0.0% / 0.7%</td><td>0.0% / 7.3%</td></tr>
+    <tr><td>decode tok/s @8k / 32k</td><td><b>8.0 / 3.8</b></td><td>4.84 / 0.58</td><td>13.3 / 5.2</td></tr>
+    <tr><td>peak VRAM @8k / 32k (GB)</td><td>3.50 / 6.19</td><td>2.07 / 4.63</td><td>1.44 / 3.42</td></tr>
+    <tr><td>L0 ΔA mean / std @5k</td><td>28.3 / <b>4.1</b></td><td>—</td><td>25.2 / 4.3</td></tr>
+  </table>
+  <p class="muted" style="font-size:.78rem">m0's final lower val_bpb comes from 10k training steps (2× tokens); at matched 5k steps m9 300M is ~0.003 ahead despite 2.2× params. m0 dominates short-range recall; m9 holds flat long-range recall and is faster decoding at 8k/32k.</p>
+  </div>
+
   <h2>Probes that were tested (1k steps, 5k LR schedule)</h2>
   <div class="card">
   <table>
