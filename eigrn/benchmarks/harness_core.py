@@ -223,6 +223,12 @@ def train_model(model, kind, data, val_data, tokenizer, device, args, log_root):
                 # small eval budget (~8 windows) so it doesn't slow training much
                 _, val_bpb = evaluate_bpb(model, val_data, block, device, byte_len,
                                           max_windows=8)
+                # evaluate_bpb switches to eval(); restore train mode so
+                # training-only features (e.g. full-block grad checkpointing)
+                # stay active for the next training step.
+                model.train()
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
                 row["val_bpb"] = val_bpb
             mf.write(json.dumps(row) + "\n"); mf.flush()
             vs = f" val_bpb {val_bpb:.4f}" if val_bpb is not None else ""
