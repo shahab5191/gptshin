@@ -211,7 +211,8 @@ CFGS = {
         lterm_merge_threshold=1.0, lterm_persist_chunks=1,
         lterm_promote_topk=2, lterm_gain_init=0.0,
         think_iters=2, think_dim=128,
-        grad_checkpointing=True,
+        grad_checkpointing=False,
+        grad_checkpoint_full=True,
         lambda_sparse=0.0, lambda_aux=0.0,
     ),
 }
@@ -241,9 +242,9 @@ MICRO_BATCH = {
     # m9 = m8 + LTM + think loop (~91.3M total, ~78.7M non-embed)
     # micro=12 OOMs; micro=10 -> 12.6 GB peak, ~24.7k tok/s (61,440 tok/step)
     "m9_eigrn_cognitive": 10,
-    # m9 300M (d=1024, L=18, chunk512, grad_checkpointing): micro=4 -> ~10.8 GB
-    # allocated peak, ~8.0k tok/s; micro=5+ OOM on 16GB
-    "m9_eigrn_cognitive_300m": 4,
+    # m9 300M (d=1024, L=18, chunk512, full-block grad checkpoint): micro=8 ->
+    # 11.5 GB peak, ~8.7k tok/s; micro=12 OOM on 16GB
+    "m9_eigrn_cognitive_300m": 8,
 }
 
 
