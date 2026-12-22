@@ -890,7 +890,9 @@ class EIGRNBlock(nn.Module):
                     keys_read = mem.keys  # (B,N,d_k) pre-update
                 else:
                     logits_s = self.memory._read_raw(Q_s, mem)  # (B,Cs,N)
-                    W_s, P_mem_s = self.memory.read_chunk(Q_s, mem)  # (B,Cs,N)/(B,Cs,G)
+                    # avoid recomputing _read_raw inside read_chunk (2x cost)
+                    W_s = self.memory.top_r_weights(logits_s)
+                    P_mem_s = torch.einsum("bcn,bng->bcg", W_s, mem.masks)
                     surprise_s = self.memory.surprise(logits_s)  # (B,Cs)
                     keys_read = mem.keys  # (B,N,d_k) pre-update
             else:

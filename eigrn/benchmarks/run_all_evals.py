@@ -100,7 +100,7 @@ def build_model(kind: str, vocab_size: int, cfg: dict) -> nn.Module:
             )
             return EIGRN(c)
     if kind in ("m6_eigrn_goal", "m7_eigrn_walker", "m8_eigrn_walker_proj",
-                "m9_eigrn_cognitive"):
+                "m9_eigrn_cognitive", "m9_eigrn_cognitive_300m"):
         # Stage9 reference EIGRN-Human + deep slow goal stack (GoalStack): a
         # parallel deep stream of goal latents (chained in depth) that biases
         # memory query Q and recurrent forget gate A through shallow zero-init
@@ -191,6 +191,28 @@ CFGS = {
         think_iters=2, think_dim=128,
         lambda_sparse=0.0, lambda_aux=0.0,
     ),
+    # m9_eigrn_cognitive_300m: scaled m9 (d=1024, L=18 -> 313.98M total /
+    # 297.21M non-embed, matching the m5 300M budget).  Uses fewer/larger
+    # chunks (chunk_size=512 -> 2 chunks per 1024 window) for 16GB VRAM and
+    # speed; lterm_persist_chunks=1 so consolidation + LTM reads are active
+    # within the 2-chunk training window.  grad_checkpointing+micro4 fits.
+    "m9_eigrn_cognitive_300m": dict(
+        d_model=1024, n_layers=18, g_blocks=64, d_k=64, n_slots=128, top_r=4,
+        chunk_size=512,
+        use_memory=True, temporal_memory=True, read_threshold=0.5,
+        write_topk=3, write_threshold=0.3, coactivate=True,
+        learnable_read_threshold=False, gain_bias=True, gain_bias_init=0.0,
+        goal_stack=True, goal_dim=256, goal_aux_weight=0.05,
+        goal_mode="token", goal_max_rate=0.1,
+        input_projection=True,
+        lterm=True, lterm_slots=512, lterm_decay=0.99,
+        lterm_read_threshold=0.5, lterm_lambda_age=0.0,
+        lterm_merge_threshold=1.0, lterm_persist_chunks=1,
+        lterm_promote_topk=2, lterm_gain_init=0.0,
+        think_iters=2, think_dim=128,
+        grad_checkpointing=True,
+        lambda_sparse=0.0, lambda_aux=0.0,
+    ),
 }
 
 # Per-model micro-batch, chosen to keep peak VRAM < 12 GB while maximizing GPU
@@ -218,6 +240,9 @@ MICRO_BATCH = {
     # m9 = m8 + LTM + think loop (~91.3M total, ~78.7M non-embed)
     # micro=12 OOMs; micro=10 -> 12.6 GB peak, ~24.7k tok/s (61,440 tok/step)
     "m9_eigrn_cognitive": 10,
+    # m9 300M (d=1024, L=18, chunk512, grad_checkpointing): micro=4 -> ~10.8 GB
+    # allocated peak, ~8.0k tok/s; micro=5+ OOM on 16GB
+    "m9_eigrn_cognitive_300m": 4,
 }
 
 
